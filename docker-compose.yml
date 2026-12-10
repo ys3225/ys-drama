@@ -1,0 +1,53 @@
+# ai-drama 单机部署：后端（FastAPI + ffmpeg）+ 前端（nginx 反代）
+#
+# 用法：
+#   1) cp backend/.env.example backend/.env 并把 SECRET_KEY 换成随机值
+#   2) docker compose up -d --build
+#   3) 打开 http://localhost:8080
+#
+# 注意：后端任务队列是进程内 asyncio.Queue，必须单 worker 单副本，
+# 因此 backend 不要加 replicas / scale。
+
+services:
+  backend:
+    build:
+      context: ./backend
+    image: ai-drama-backend:latest
+    container_name: ai-drama-backend
+    restart: unless-stopped
+    env_file:
+      # 没有 .env 也能起来（用代码里的默认值）；生产环境请 cp backend/.env.example backend/.env
+      - path: ./backend/.env
+        required: false
+    environment:
+      # 容器内路径固定，覆盖 .env 里的相对路径
+      SQLITE_PATH: /data/ai-drama.sqlite3
+      STORAGE_PATH: /data/static
+      # Linux 容器没有微软雅黑，字幕必须用 Noto CJK
+      SUBTITLE_FONT: Noto Sans CJK SC
+    volumes:
+      - ai-drama-data:/data
+    ports:
+      # 仅本机可达；要直接访问后端 API 再改成本机端口映射
+      - "127.0.0.1:5679:5679"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5679/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+    image: ai-drama-frontend:latest
+    container_name: ai-drama-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8080:80"
+
+volumes:
+  ai-drama-data:

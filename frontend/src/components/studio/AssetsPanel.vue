@@ -1,0 +1,237 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Loading } from '@element-plus/icons-vue'
+import { useI18n } from '@/composables/useI18n'
+import { useDramaStore } from '@/stores/drama'
+import { useAgentStore } from '@/stores/agent'
+import { useTaskStore } from '@/stores/task'
+import { getAssets, type AssetsResult } from '@/api/assets'
+
+const props = defineProps<{ episodeId: number }>()
+const emit = defineEmits<{ next: [] }>()
+const { t } = useI18n()
+const store = useDramaStore()
+const agent = useAgentStore()
+const taskStore = useTaskStore()
+const assets = ref<AssetsResult>({ characters: [], scenes: [], props: [] })
+const loadingAssets = ref(false)
+const dramaId = ref<number | null>(null)
+
+type TargetKind = 'character' | 'scene' | 'prop'
+const TARGET_FIELD: Record<TargetKind, 'character_id' | 'scene_id' | 'prop_id'> = {
+  character: 'character_id',
+  scene: 'scene_id',
+  prop: 'prop_id',
+}
+
+/** 某个目标是否已有进行中的生图任务：有就禁用按钮，避免重复计费 */
+function busy(kind: TargetKind, id: number): boolean {
+  const field = TARGET_FIELD[kind]
+  return taskStore.tasks.some(
+    (item) => taskStore.isActive(item) && item.type === 'image' && item[field] === id,
+  )
+}
+
+/** 生图提示词：优先用已合成的 final_prompt，否则退回描述文本 */
+function promptFor(kind: TargetKind, row: Record<string, unknown>): string {
+  const final = typeof row.final_prompt === 'string' ? row.final_prompt : ''
+  if (final) return final
+  if (kind === 'character') {
+    return [row.name, row.appearance, row.styling].filter(Boolean).join('，')
+  }
+  if (kind === 'scene') {
+    return [row.location, row.time, row.prompt, row.lighting].filter(Boolean).join('，')
+  }
+  return [row.name, row.description].filter(Boolean).join('，')
+}
+
+async function generate(kind: TargetKind, row: Record<string, unknown>) {
+  const prompt = promptFor(kind, row)
+  if (!prompt.trim()) {
+    ElMessage.warning(t('studio.assetsPanel.noPrompt'))
+    return
+  }
+  const id = row.id as number
+  const created = await taskStore.generateImage({
+    prompt,
+    [TARGET_FIELD[kind]]: id,
+  })
+  if (!created) {
+    ElMessage.error(taskStore.error)
+    return
+  }
+  ElMessage.success(t('studio.assetsPanel.submitted', { id: created.id }))
+}
+
+async function loadAssets(): Promise<void> {
+  const ep = await store.getEpisode(props.episodeId)
+  dramaId.value = ep.drama_id
+  loadingAssets.value = true
+  try {
+    assets.value = await getAssets(ep.drama_id)
+  } finally {
+    loadingAssets.value = false
+  }
+  await taskStore.loadMeta()
+  await taskStore.load(ep.drama_id)
+  taskStore.startPolling(ep.drama_id)
+}
+
+/** 轮询到有结果时刷新资产卡片上的图片 */
+const hasActive = computed(() => taskStore.activeCount > 0)
+
+onMounted(() => {
+  void loadAssets()
+})
+
+onUnmounted(() => taskStore.stopPolling())
+
+async function extract(): Promise<void> {
+  await agent.runExtract(props.episodeId)
+  if (agent.error) {
+    ElMessage.error(agent.error)
+    return
+  }
+  await loadAssets()
+  ElMessage.success(t('studio.assetsPanel.extracted'))
+}
+</script>
+
+<template>
+  <div class="studio-panel">
+    <div class="panel-header">
+      <h2>{{ t('studio.assets') }}</h2>
+      <div class="actions">
+        <span v-if="hasActive" class="busy-hint">
+          <el-icon class="is-loading"><Loading /></el-icon>
+          {{ t('studio.assetsPanel.busy', { n: taskStore.activeCount }) }}
+        </span>
+        <el-button type="primary" :loading="agent.running" @click="extract">
+          {{ agent.running ? t('studio.assetsPanel.extracting') : t('studio.assetsPanel.extract') }}
+        </el-button>
+        <el-button type="success" @click="emit('next')">
+          {{ t('studio.scriptPanel.nextToAssets', { stage: t('studio.storyboard') }) }}
+        </el-button>
+      </div>
+    </div>
+
+    <el-alert
+      v-if="agent.error"
+      type="error"
+      :title="agent.error"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 12px"
+    />
+    <el-alert
+      v-if="taskStore.error"
+      type="warning"
+      :title="taskStore.error"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 12px"
+    />
+
+    <div v-loading="loadingAssets" class="asset-grid">
+      <el-card shadow="never" :header="t('studio.assetsPanel.characters')">
+        <div v-if="assets.characters.length" class="cards">
+          <div v-for="c in assets.characters" :key="c.id" class="asset-card">
+            <div class="asset-media">
+              <el-image v-if="c.image_url" :src="c.image_url" fit="cover" class="thumb" />
+              <div v-else class="thumb placeholder">{{ t('studio.assetsPanel.notGenerated') }}</div>
+            </div>
+            <div class="asset-body">
+              <div class="asset-name">{{ c.name }} <span class="tag">{{ c.role }}</span></div>
+              <p>{{ c.appearance }}</p>
+              <p class="muted">{{ t('studio.assetsPanel.styling', { value: c.styling }) }}</p>
+              <el-button
+                size="small"
+                :disabled="busy('character', c.id)"
+                :loading="busy('character', c.id)"
+                @click="generate('character', c as unknown as Record<string, unknown>)"
+              >
+                {{ busy('character', c.id) ? t('studio.assetsPanel.generating') : t('studio.assetsPanel.generate') }}
+              </el-button>
+            </div>
+          </div>
+        </div>
+        <el-empty v-else :description="t('studio.assetsPanel.noCharacters')" :image-size="60" />
+      </el-card>
+
+      <el-card shadow="never" :header="t('studio.assetsPanel.scenes')">
+        <div v-if="assets.scenes.length" class="cards">
+          <div v-for="s in assets.scenes" :key="s.id" class="asset-card">
+            <div class="asset-media">
+              <el-image v-if="s.image_url" :src="s.image_url" fit="cover" class="thumb" />
+              <div v-else class="thumb placeholder">{{ t('studio.assetsPanel.notGenerated') }}</div>
+            </div>
+            <div class="asset-body">
+              <div class="asset-name">{{ s.location }} · {{ s.time }}</div>
+              <p>{{ s.prompt }}</p>
+              <p class="muted">{{ s.lighting }}</p>
+              <el-button
+                size="small"
+                :disabled="busy('scene', s.id)"
+                :loading="busy('scene', s.id)"
+                @click="generate('scene', s as unknown as Record<string, unknown>)"
+              >
+                {{ busy('scene', s.id) ? t('studio.assetsPanel.generating') : t('studio.assetsPanel.generate') }}
+              </el-button>
+            </div>
+          </div>
+        </div>
+        <el-empty v-else :description="t('studio.assetsPanel.noScenes')" :image-size="60" />
+      </el-card>
+
+      <el-card shadow="never" :header="t('studio.assetsPanel.props')">
+        <div v-if="assets.props.length" class="cards">
+          <div v-for="p in assets.props" :key="p.id" class="asset-card">
+            <div class="asset-media">
+              <el-image v-if="p.image_url" :src="p.image_url" fit="cover" class="thumb" />
+              <div v-else class="thumb placeholder">{{ t('studio.assetsPanel.notGenerated') }}</div>
+            </div>
+            <div class="asset-body">
+              <div class="asset-name">{{ p.name }} <span class="tag">{{ p.type }}</span></div>
+              <p>{{ p.description }}</p>
+              <el-button
+                size="small"
+                :disabled="busy('prop', p.id)"
+                :loading="busy('prop', p.id)"
+                @click="generate('prop', p as unknown as Record<string, unknown>)"
+              >
+                {{ busy('prop', p.id) ? t('studio.assetsPanel.generating') : t('studio.assetsPanel.generate') }}
+              </el-button>
+            </div>
+          </div>
+        </div>
+        <el-empty v-else :description="t('studio.assetsPanel.noProps')" :image-size="60" />
+      </el-card>
+    </div>
+
+    <div v-if="agent.statusLog.length" class="status-log">
+      <span v-for="(line, i) in agent.statusLog" :key="i" class="status-item">{{ line }}</span>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.panel-header h2 { margin: 0; font-size: 20px; }
+.actions { display: flex; gap: 8px; align-items: center; }
+.busy-hint { font-size: 12px; color: var(--color-muted); display: inline-flex; gap: 4px; align-items: center; }
+.asset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.cards { display: flex; flex-direction: column; gap: 10px; }
+.asset-card { display: flex; gap: 10px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; }
+.asset-media { flex: 0 0 96px; }
+.thumb { width: 96px; height: 96px; border-radius: 4px; display: block; }
+.thumb.placeholder { display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--color-muted); background: var(--color-bg); border: 1px dashed var(--color-border); }
+.asset-body { flex: 1; min-width: 0; }
+.asset-name { font-weight: 500; margin-bottom: 4px; }
+.asset-card p { margin: 2px 0; font-size: 12px; line-height: 1.5; }
+.asset-card p.muted { color: var(--color-muted); }
+.asset-body :deep(.el-button) { margin-top: 6px; }
+.tag { font-size: 11px; color: var(--color-primary); }
+.status-log { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.status-item { padding: 2px 8px; background: var(--color-bg); border-radius: 4px; font-size: 12px; }
+</style>

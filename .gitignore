@@ -1,0 +1,76 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# 测试与静态检查缓存
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+coverage.xml
+htmlcov/
+
+# ---------- Node / 前端 ----------
+node_modules/
+frontend/dist/
+frontend/.vite/
+.vite/
+*.tsbuildinfo
+
+# ---------- 密钥与本地环境 ----------
+# 绝不入库：真实 .env 里有 SECRET_KEY（Fernet 主密钥），
+# 一旦与 data/ 下的 sqlite 一起泄漏，库里的 API Key 密文即可被解密
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ---------- 本地数据与会话 ----------
+# sqlite 里存着加密后的供应商 API Key；SECRET_KEY 默认值又是公开的，
+# 所以数据库文件一律不入库。素材是生成产物，也没有入库价值
+data/*
+!data/.gitkeep
+
+# ---------- 日志 ----------
+*.log
+logs/
+
+# ---------- 编辑器 / 系统 ----------
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- 开发期临时抓取/验证产物 ----------
+# 例如调试 SSE 时重定向出来的 *.txt、临时生成的对照 JSON。
+# 这些文件里可能带模型名、报错原文甚至片段业务数据，没有入库价值
+.tmp_verify/
+.tmp/
+scratch/
+*.orig
+*.rej
+
+# ---------- 本仓库补充（发布副本 ys-drama） ----------
+# AI 协作工具的本地会话数据（提示词、记忆、缓存），不进入公开代码
+.workbuddy/
+# 数据库文件显式双保险：data/* 已整体忽略，这里再挡一次，
+# 防止有人把库文件挪到别的目录后被误提交（库里的 api_key 是密文，
+# 但解密主密钥 SECRET_KEY 的默认值就写在代码里，等于明文）
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db

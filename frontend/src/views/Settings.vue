@@ -1,0 +1,260 @@
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from '@/composables/useI18n'
+import { useSettingsStore } from '@/stores/settings'
+import type { AgentBinding, AIServiceConfig, AIServiceConfigInput } from '@/api/settings'
+
+const { t, locale, setLocale } = useI18n()
+const settings = useSettingsStore()
+const activeTab = ref('configs')
+
+const configDialog = ref(false)
+const editingId = ref<number | null>(null)
+// 视频模型的厂商参数走这个 JSON 透传到适配器（resolution / ratio / duration 等，各模型支持的档位不同）
+const extraParamsPlaceholder = '{"resolution": "480p", "ratio": "16:9", "duration": 4}'
+const configForm = reactive<AIServiceConfigInput>({
+  service_type: 'text',
+  provider: 'ark',
+  name: '',
+  base_url: 'https://ark.cn-beijing.volces.com/api/v3',
+  api_key: '',
+  model: '',
+})
+
+onMounted(() => {
+  void settings.loadAll()
+})
+
+function onLocaleChange(value: 'zh' | 'en'): void {
+  setLocale(value)
+  settings.setLocale(value)
+}
+
+function openCreate(): void {
+  editingId.value = null
+  Object.assign(configForm, {
+    service_type: 'text',
+    provider: 'ark',
+    name: '',
+    base_url: 'https://ark.cn-beijing.volces.com/api/v3',
+    api_key: '',
+    model: '',
+    // 新建即设为默认：否则同类型的旧配置会继续被选中，用户以为新配置没生效
+    is_default: true,
+    is_active: true,
+    settings: '',
+  })
+  configDialog.value = true
+}
+
+function openEdit(row: AIServiceConfig): void {
+  editingId.value = row.id
+  Object.assign(configForm, {
+    service_type: row.service_type,
+    provider: row.provider ?? 'ark',
+    name: row.name,
+    base_url: row.base_url,
+    api_key: '',
+    model: row.model ?? '',
+    is_default: row.is_default ?? false,
+    is_active: row.is_active ?? true,
+    settings: row.settings ?? '',
+  })
+  configDialog.value = true
+}
+
+async function submitConfig(): Promise<void> {
+  const payload: AIServiceConfigInput = { ...configForm }
+  if (!payload.api_key) {
+    delete payload.api_key
+  }
+  if (!payload.settings) {
+    delete payload.settings
+  }
+  if (editingId.value === null) {
+    await settings.addConfig(payload)
+    ElMessage.success(t('settings.configAdded'))
+  } else {
+    await settings.editConfig(editingId.value, payload)
+    ElMessage.success(t('settings.configUpdated'))
+  }
+  configDialog.value = false
+}
+
+async function removeConfig(id: number): Promise<void> {
+  await ElMessageBox.confirm(t('settings.configDeleteConfirm'), t('common.tip'), {
+    type: 'warning',
+  })
+  await settings.removeConfig(id)
+  ElMessage.success(t('home.deleted'))
+}
+
+async function saveBinding(row: AgentBinding): Promise<void> {
+  await settings.editBinding(row.agent_type, {
+    prompt_path: row.prompt_path,
+    skill_paths: row.skill_paths,
+  })
+  ElMessage.success(t('settings.bindingSaved'))
+}
+</script>
+
+<template>
+  <div class="page">
+    <header class="page-header">
+      <div>
+        <h1>{{ t('settings.title') }}</h1>
+        <p class="page-subtitle">{{ t('settings.subtitle') }}</p>
+      </div>
+    </header>
+
+    <el-card shadow="never">
+      <el-form label-position="left" label-width="120px">
+        <el-form-item :label="t('settings.language')">
+          <el-radio-group :model-value="locale" @update:model-value="onLocaleChange">
+            <el-radio-button value="zh">中文</el-radio-button>
+            <el-radio-button value="en">English</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <el-card shadow="never" style="margin-top: 16px" v-loading="settings.loading">
+      <el-tabs v-model="activeTab">
+        <el-tab-pane :label="t('settings.configTab')" name="configs">
+          <div class="tab-actions">
+            <el-button type="primary" size="small" @click="openCreate">{{ t('settings.addConfig') }}</el-button>
+          </div>
+          <el-table :data="settings.configs" size="small" border>
+            <el-table-column prop="service_type" :label="t('settings.type')" width="90" />
+            <el-table-column prop="name" :label="t('settings.name')" min-width="140" />
+            <el-table-column prop="model" :label="t('settings.model')" min-width="160" />
+            <el-table-column prop="base_url" label="Base URL" min-width="220" show-overflow-tooltip />
+            <el-table-column label="API Key" width="110">
+              <template #default="{ row }">
+                <span class="key-tail">••••{{ row.api_key_tail }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('settings.defaultLabel')" width="110">
+              <template #default="{ row }">
+                <el-tag v-if="row.is_default" size="small" type="success">{{ t('settings.isDefault') }}</el-tag>
+                <el-tag v-else-if="row.is_active === false" size="small" type="info">{{ t('settings.disabled') }}</el-tag>
+                <span v-else class="muted">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('settings.operation')" width="140" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+                <el-button link type="danger" size="small" @click="removeConfig(row.id)">{{ t('common.delete') }}</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p class="hint">{{ t('settings.keyHint') }}</p>
+        </el-tab-pane>
+
+        <el-tab-pane :label="t('settings.stylesTab')" name="styles">
+          <el-table :data="settings.styles" size="small" border>
+            <el-table-column prop="name" :label="t('settings.name')" width="140" />
+            <el-table-column prop="value" :label="t('settings.valueLabel')" width="120" />
+            <el-table-column prop="prompt" :label="t('settings.promptLabel')" min-width="300" show-overflow-tooltip />
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="t('settings.bindingsTab')" name="bindings">
+          <div
+            v-for="row in settings.bindings"
+            :key="row.agent_type"
+            class="binding-card"
+          >
+            <div class="binding-title">{{ row.agent_type }}</div>
+            <el-form label-position="top" size="small">
+              <el-form-item :label="t('settings.promptPath')">
+                <el-input v-model="row.prompt_path" />
+              </el-form-item>
+              <el-form-item :label="t('settings.skillPaths')">
+                <el-input
+                  :model-value="row.skill_paths.join('\n')"
+                  type="textarea"
+                  :rows="3"
+                  @update:model-value="(v: string) => (row.skill_paths = v.split('\n').filter(Boolean))"
+                />
+              </el-form-item>
+            </el-form>
+            <el-button size="small" type="primary" @click="saveBinding(row)">{{ t('common.save') }}</el-button>
+          </div>
+          <p class="hint">{{ t('settings.bindingHint') }}</p>
+        </el-tab-pane>
+      </el-tabs>
+    </el-card>
+
+    <el-dialog
+      v-model="configDialog"
+      :title="editingId === null ? t('settings.addConfig') : t('settings.editConfig')"
+      width="520px"
+    >
+      <el-form label-position="left" label-width="100px">
+        <el-form-item :label="t('settings.type')">
+          <el-select v-model="configForm.service_type">
+            <el-option :label="t('settings.serviceText')" value="text" />
+            <el-option :label="t('settings.serviceImage')" value="image" />
+            <el-option :label="t('settings.serviceVideo')" value="video" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('settings.name')">
+          <el-input v-model="configForm.name" :placeholder="t('settings.namePlaceholder')" />
+        </el-form-item>
+        <el-form-item :label="t('settings.provider')">
+          <el-input v-model="configForm.provider" />
+        </el-form-item>
+        <el-form-item label="Base URL">
+          <el-input v-model="configForm.base_url" />
+        </el-form-item>
+        <el-form-item :label="t('settings.model')">
+          <el-input v-model="configForm.model" :placeholder="t('settings.modelPlaceholder')" />
+        </el-form-item>
+        <el-form-item label="API Key">
+          <el-input
+            v-model="configForm.api_key"
+            type="password"
+            show-password
+            :placeholder="
+              editingId === null
+                ? t('settings.keyPlaceholderNew')
+                : t('settings.keyPlaceholderEdit')
+            "
+          />
+        </el-form-item>
+        <el-form-item :label="t('settings.extraJson')">
+          <el-input
+            v-model="configForm.settings"
+            type="textarea"
+            :rows="2"
+            :placeholder="extraParamsPlaceholder"
+          />
+        </el-form-item>
+        <el-form-item :label="t('settings.defaultLabel')">
+          <el-switch v-model="configForm.is_default" />
+          <span class="switch-hint">{{ t('settings.defaultHint') }}</span>
+        </el-form-item>
+        <el-form-item :label="t('settings.enabledLabel')">
+          <el-switch v-model="configForm.is_active" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="configDialog = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" @click="submitConfig">{{ t('common.save') }}</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.tab-actions { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.hint { color: var(--color-muted); font-size: 12px; margin: 10px 0 0; }
+.key-tail { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; color: var(--color-muted); }
+.switch-hint { margin-left: 10px; color: var(--color-muted); font-size: 12px; }
+.muted { color: var(--color-muted); }
+.binding-card { padding: 12px 0; border-bottom: 1px solid var(--color-border); }
+.binding-card:last-of-type { border-bottom: none; }
+.binding-title { font-weight: 500; margin-bottom: 8px; }
+</style>
