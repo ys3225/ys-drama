@@ -34,6 +34,27 @@ const router = createRouter({
       component: () => import('@/views/Settings.vue'),
       meta: { titleKey: 'router.settings' },
     },
+    {
+      path: '/assets-library',
+      name: 'assets-library',
+      component: () => import('@/views/FeatureCenter.vue'),
+      props: { mode: 'assets' },
+      meta: { titleKey: 'feature.assetTitle' },
+    },
+    {
+      path: '/exports',
+      name: 'exports',
+      component: () => import('@/views/FeatureCenter.vue'),
+      props: { mode: 'exports' },
+      meta: { titleKey: 'feature.exportTitle' },
+    },
+    {
+      path: '/voiceover',
+      name: 'voiceover',
+      component: () => import('@/views/FeatureCenter.vue'),
+      props: { mode: 'voiceover' },
+      meta: { titleKey: 'feature.voiceTitle' },
+    },
   ],
 })
 

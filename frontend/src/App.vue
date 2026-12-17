@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import BrandMark from '@/components/BrandMark.vue'
-import { Film, Setting, List } from '@element-plus/icons-vue'
 import axios from 'axios'
 import { ElButton, ElCard, ElConfigProvider, ElInput, ElMessage } from 'element-plus'
 import { useRoute } from 'vue-router'
@@ -84,6 +83,12 @@ onUnmounted(() => window.removeEventListener('studio-expired', expired))
 // 工作台占满整屏，其余页面用容器宽度
 const isStudio = computed(() => route.name === 'episode-studio')
 
+// 面包屑：工作空间 → 当前页面（标题取自路由 meta，跟随 i18n）
+const crumb = computed(() => {
+  const key = typeof route.meta.titleKey === 'string' ? route.meta.titleKey : 'router.home'
+  return t(key)
+})
+
 // Element Plus 的内置文案（分页、弹窗按钮、日期选择器等）跟随界面语言切换
 const elementLocale = computed(() => (locale.value === 'zh' ? zhCn : en))
 </script>
@@ -91,14 +96,54 @@ const elementLocale = computed(() => (locale.value === 'zh' ? zhCn : en))
 <template>
   <el-config-provider :locale="elementLocale">
     <div v-if="opened" v-show="phase === 'ready'" class="app-shell" :class="{ 'app-shell--full': isStudio }">
-      <header v-if="!isStudio" class="shell-nav">
-        <RouterLink to="/" class="wordmark"><BrandMark />{{ t('ui.brand') }}</RouterLink>
-        <RouterLink to="/" :class="{ here: route.name === 'drama-detail' }"><Film />{{ t('home.title') }}</RouterLink>
-        <RouterLink to="/tasks"><List />{{ t('ui.tasks') }}</RouterLink>
-        <RouterLink to="/settings" class="settings-link"><Setting />{{ t('nav.settings') }}</RouterLink>
-        <el-button v-if="enabled" text class="logout" :loading="busy" @click="signOut">{{ t('access.logout') }}</el-button>
-      </header>
-      <RouterView :key="route.path" />
+      <aside class="sidebar">
+        <RouterLink to="/" class="brand">
+          <BrandMark />
+          <span class="brand-text">
+            <strong>{{ t('app.name') }}</strong>
+            <span>{{ t('ui.brand') }}</span>
+          </span>
+        </RouterLink>
+
+        <nav class="workspace-nav" aria-label="workspace">
+          <div class="nav-title">{{ t('nav.workspace') }}</div>
+          <div class="workspace-links">
+            <RouterLink to="/" class="nav-item" :class="{ active: route.name === 'drama-detail' || route.name === 'home' }">
+              {{ t('home.title') }}
+            </RouterLink>
+            <RouterLink to="/tasks" class="nav-item" :class="{ active: route.name === 'tasks' }">
+              {{ t('ui.tasks') }}
+            </RouterLink>
+            <RouterLink to="/settings" class="nav-item" :class="{ active: route.name === 'settings' }">
+              {{ t('nav.settings') }}
+            </RouterLink>
+          </div>
+
+          <div class="planned-workspaces">
+            <div class="nav-item development-button">{{ t('nav.development') }}</div>
+            <ul class="feature-links">
+              <li><RouterLink to="/settings?tab=configs">{{ t('settings.configTab') }}</RouterLink></li>
+              <li><RouterLink to="/assets-library">{{ t('feature.assetTitle') }}</RouterLink></li>
+              <li><RouterLink to="/exports">{{ t('feature.exportTitle') }}</RouterLink></li>
+              <li><RouterLink to="/voiceover">{{ t('feature.voiceTitle') }}</RouterLink></li>
+              <li><RouterLink to="/settings?tab=storage">{{ t('feature.storageTab') }}</RouterLink></li>
+            </ul>
+          </div>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div><span class="status-dot" />{{ t('nav.localEnv') }}</div>
+          <el-button v-if="enabled" text class="logout" :loading="busy" @click="signOut">{{ t('access.logout') }}</el-button>
+        </div>
+      </aside>
+
+      <div class="app-main">
+        <div class="topbar">
+          <div class="breadcrumb">{{ t('nav.workspace') }}<span class="slash">/</span>{{ crumb }}</div>
+          <div class="env"><span class="status-dot" />{{ t('nav.localEnv') }}</div>
+        </div>
+        <RouterView :key="route.path" />
+      </div>
     </div>
     <main v-if="phase !== 'ready'" class="access">
       <el-card class="login">
@@ -131,5 +176,13 @@ const elementLocale = computed(() => (locale.value === 'zh' ? zhCn : en))
 .app-shell--full {
   height: 100dvh;
   overflow: hidden;
+}
+/* 工作台自身全屏，需扣掉顶部面包屑条的高度，避免纵向溢出 */
+.app-shell--full :deep(.studio) {
+  height: calc(100dvh - 60px);
+}
+@media(max-width:900px) {
+  .app-shell--full { height: auto; overflow: visible; }
+  .app-shell--full :deep(.studio) { height: calc(100dvh - 130px); }
 }
 </style>

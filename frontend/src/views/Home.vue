@@ -153,15 +153,15 @@ async function removeDrama(id: number): Promise<void> {
 
 <style scoped>
 .hero { position: relative; isolation: isolate; overflow: hidden; border-radius: 18px; margin-bottom: 34px;
-  background: radial-gradient(ellipse at 83% 0%, #674321, #19191c 75%); }
+  background: radial-gradient(ellipse at 83% 0%, #39334e, #171c27 75%); }
 .hero img, .hero::after { position: absolute; inset: 0 0 0 auto; width: 76%; height: 100%; object-fit: cover; object-position: center 40%; z-index: -2; }
-.hero::after { content: ''; z-index: -1; width: 100%; background: linear-gradient(90deg,#19191c 25%,#171619b3 49%,transparent 82%), linear-gradient(0deg,#10101480,transparent 45%); }
+.hero::after { content: ''; z-index: -1; width: 100%; background: linear-gradient(90deg,#171c27 25%,#171c27b3 49%,transparent 82%), linear-gradient(0deg,#10131b80,transparent 45%); }
 .info { padding: 42px 48px; max-width: 620px; }
 .info b { color: var(--color-primary); letter-spacing: 1px; }
 .info h1 { margin: 16px 0 8px; font-size: clamp(30px,3.5vw,48px); letter-spacing: 3px; overflow-wrap: anywhere; }
-.info h1 small { font-size: .45em; font-weight: 500; color: #e1d5c5; }
+.info h1 small { font-size: .45em; font-weight: 500; color: #b8a7ff; }
 .info p, strong { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-.info p { color: #d0cfcf; margin: 12px 0 28px; }
+.info p { color: #a6a5bb; margin: 12px 0 28px; }
 .info .el-button { height: 44px; padding: 0 22px; }
 .tools { margin-bottom: 22px; }
 .tools h2 { font-size: 25px; margin: 0; }
@@ -179,7 +179,7 @@ article .el-button:hover { color: #ff8d89; }
 .cover small { position: absolute; bottom: 12px; left: 14px; background: #0d0e13c9; padding: 3px 10px; border-radius: 5px; color: white; }
 strong { display: block; margin: 16px 48px 12px 18px; font-size: 18px; }
 .meta { margin: 0 18px 18px; color: var(--color-muted); font-size: 13px; }
-.progress { color: #65d6b0; background: #1b3733; }
+.progress { color: #50c99b; background: #17302a; }
 .empty-state { padding: 60px 0; text-align: center; color: var(--color-muted); }
 @media(max-width:960px) { .card-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 @media(max-width:760px) {

@@ -1,17 +1,124 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   ElAlert, ElButton, ElCard, ElDialog, ElForm, ElFormItem, ElInput, ElMessage, ElMessageBox,
-  ElOption, ElRadioButton, ElRadioGroup, ElSelect, ElSwitch, ElTable, ElTableColumn,
+  ElInputNumber, ElOption, ElRadioButton, ElRadioGroup, ElSelect, ElSwitch, ElTable, ElTableColumn,
   ElTabPane, ElTabs, ElTag,
 } from 'element-plus'
 import { useI18n } from '@/composables/useI18n'
 import { useSettingsStore } from '@/stores/settings'
-import type { AgentBinding, AIServiceConfigInput } from '@/api/settings'
+import { settingsApi } from '@/api/settings'
+import type { AgentBinding, AIServiceConfigInput, AppSetting, StylePreset } from '@/api/settings'
 
 const { t, locale, setLocale } = useI18n()
 const settings = useSettingsStore()
+const route = useRoute()
 const activeTab = ref('configs')
+
+// 侧边栏入口可带 ?tab=configs / ?tab=storage 定位到对应设置页
+const appSettings = ref<AppSetting[]>([])
+const appLoading = ref(false)
+const editingAppKey = ref<string | null>(null)
+const appDraft = ref('')
+
+async function loadAppSettings(): Promise<void> {
+  appLoading.value = true
+  try {
+    appSettings.value = await settingsApi.listAppSettings()
+  } catch {
+    appSettings.value = []
+  } finally {
+    appLoading.value = false
+  }
+}
+
+function editApp(row: unknown): void {
+  const item = row as AppSetting
+  editingAppKey.value = item.key
+  appDraft.value = item.value
+}
+
+async function saveApp(row: unknown): Promise<void> {
+  const item = row as AppSetting
+  if (editingAppKey.value !== item.key) return
+  await settingsApi.setAppSetting(item.key, appDraft.value)
+  item.value = appDraft.value
+  editingAppKey.value = null
+  ElMessage.success(t('settings.storageUpdated'))
+}
+
+const styleDialog = ref(false)
+const editingStyleId = ref<number | null>(null)
+const savingStyle = ref(false)
+const styleForm = reactive<Omit<StylePreset, 'id' | 'is_active'> & { is_active: boolean }>({
+  name: '', value: '', prompt: '', description: '', sort_order: 0, is_active: true,
+})
+
+function openCreateStyle(): void {
+  editingStyleId.value = null
+  Object.assign(styleForm, {
+    name: '', value: '', prompt: '', description: '',
+    sort_order: settings.styles.length ? Math.max(...settings.styles.map(item => item.sort_order ?? 0)) + 1 : 0,
+    is_active: true,
+  })
+  styleDialog.value = true
+}
+
+function openEditStyle(id: number): void {
+  const row = settings.styles.find(style => style.id === id)
+  if (!row) return
+  editingStyleId.value = row.id
+  Object.assign(styleForm, {
+    name: row.name,
+    value: row.value,
+    prompt: row.prompt,
+    description: row.description ?? '',
+    sort_order: row.sort_order ?? 0,
+    is_active: row.is_active ?? true,
+  })
+  styleDialog.value = true
+}
+
+async function submitStyle(): Promise<void> {
+  if (savingStyle.value) return
+  if (!styleForm.name.trim() || !styleForm.value.trim() || !styleForm.prompt.trim()) {
+    ElMessage.warning(t('settings.styleRequired'))
+    return
+  }
+  savingStyle.value = true
+  try {
+    const payload = {
+      ...styleForm,
+      name: styleForm.name.trim(),
+      value: styleForm.value.trim(),
+      prompt: styleForm.prompt.trim(),
+      description: styleForm.description?.trim() || null,
+    }
+    if (editingStyleId.value === null) {
+      await settings.addStyle(payload)
+      ElMessage.success(t('settings.styleAdded'))
+    } else {
+      await settings.editStyle(editingStyleId.value, payload)
+      ElMessage.success(t('settings.styleUpdated'))
+    }
+    styleDialog.value = false
+  } catch {
+    // Keep the form open so the user can correct or retry the request.
+  } finally {
+    savingStyle.value = false
+  }
+}
+
+async function removeStyle(id: number): Promise<void> {
+  try {
+    await ElMessageBox.confirm(t('settings.styleDeleteConfirm'), t('common.tip'), { type: 'warning' })
+    await settings.removeStyle(id)
+    ElMessage.success(t('home.deleted'))
+  } catch {
+    // Cancellation or API failure leaves the style list intact.
+  }
+}
 
 const configDialog = ref(false)
 const editingId = ref<number | null>(null)
@@ -47,7 +154,12 @@ function changeType(value: string) {
 }
 
 onMounted(() => {
+  const tab = route.query.tab
+  if (typeof tab === 'string' && ['configs', 'styles', 'bindings', 'storage'].includes(tab)) {
+    activeTab.value = tab
+  }
   void settings.loadAll()
+  void loadAppSettings()
 })
 
 function onLocaleChange(value: unknown): void {
@@ -128,9 +240,13 @@ async function saveConfig(): Promise<void> {
 }
 
 async function removeConfig(id: number): Promise<void> {
-  await ElMessageBox.confirm(t('settings.configDeleteConfirm'), t('common.tip'), {
-    type: 'warning',
-  })
+  try {
+    await ElMessageBox.confirm(t('settings.configDeleteConfirm'), t('common.tip'), {
+      type: 'warning',
+    })
+  } catch {
+    return // 用户取消删除
+  }
   await settings.removeConfig(id)
   ElMessage.success(t('home.deleted'))
 }
@@ -200,10 +316,27 @@ async function saveBinding(row: AgentBinding): Promise<void> {
         </el-tab-pane>
 
         <el-tab-pane :label="t('settings.stylesTab')" name="styles">
+          <div class="tab-actions">
+            <el-button type="primary" size="small" @click="openCreateStyle">{{ t('settings.addStyle') }}</el-button>
+          </div>
           <el-table :data="settings.styles" size="small" border>
             <el-table-column prop="name" :label="t('settings.name')" width="140" />
             <el-table-column prop="value" :label="t('settings.valueLabel')" width="120" />
             <el-table-column prop="prompt" :label="t('settings.promptLabel')" min-width="300" show-overflow-tooltip />
+            <el-table-column prop="description" :label="t('settings.description')" min-width="160" show-overflow-tooltip />
+            <el-table-column :label="t('settings.enabledLabel')" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.is_active === false ? 'info' : 'success'">
+                  {{ t(row.is_active === false ? 'settings.disabled' : 'settings.active') }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('settings.operation')" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openEditStyle(row.id)">{{ t('common.edit') }}</el-button>
+                <el-button link type="danger" size="small" @click="removeStyle(row.id)">{{ t('common.delete') }}</el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </el-tab-pane>
 
@@ -230,6 +363,32 @@ async function saveBinding(row: AgentBinding): Promise<void> {
             <el-button size="small" type="primary" @click="saveBinding(row)">{{ t('common.save') }}</el-button>
           </div>
           <p class="hint">{{ t('settings.bindingHint') }}</p>
+        </el-tab-pane>
+
+        <el-tab-pane :label="t('settings.storageTab')" name="storage">
+          <p class="hint">{{ t('feature.storageHint') }}</p>
+          <el-table :data="appSettings" size="small" border v-loading="appLoading" style="margin-top: 10px">
+            <el-table-column prop="key" :label="t('feature.storageKey')" min-width="220" />
+            <el-table-column :label="t('feature.storageValue')" min-width="260">
+              <template #default="{ row }">
+                <template v-if="editingAppKey === row.key">
+                  <el-input v-model="appDraft" size="small" @keyup.enter="saveApp(row)" />
+                </template>
+                <span v-else class="muted">{{ row.value || t('feature.emptyValue') }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column :label="t('settings.operation')" width="130" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="editingAppKey === row.key" link type="primary" size="small" @click="saveApp(row)">
+                  {{ t('common.save') }}
+                </el-button>
+                <el-button v-else link type="primary" size="small" @click="editApp(row)">
+                  {{ t('feature.editValue') }}
+                </el-button>
+              </template>
+            </el-table-column>
+            <template #empty>{{ t('feature.noAppSetting') }}</template>
+          </el-table>
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -299,6 +458,42 @@ async function saveBinding(row: AgentBinding): Promise<void> {
         <el-button type="primary" :loading="savingConfig" @click="submitConfig">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="styleDialog"
+      :title="editingStyleId === null ? t('settings.addStyle') : t('settings.editStyle')"
+      width="min(620px, 94vw)"
+      :close-on-click-modal="!savingStyle"
+      :show-close="!savingStyle"
+      :close-on-press-escape="!savingStyle"
+    >
+      <el-form label-position="top" :disabled="savingStyle" @submit.prevent>
+        <div class="style-fields">
+          <el-form-item :label="t('settings.name')">
+            <el-input v-model="styleForm.name" maxlength="80" />
+          </el-form-item>
+          <el-form-item :label="t('settings.valueLabel')">
+            <el-input v-model="styleForm.value" maxlength="80" />
+          </el-form-item>
+          <el-form-item :label="t('settings.sortOrder')">
+            <el-input-number v-model="styleForm.sort_order" :min="0" :max="9999" />
+          </el-form-item>
+        </div>
+        <el-form-item :label="t('settings.description')">
+          <el-input v-model="styleForm.description" maxlength="500" />
+        </el-form-item>
+        <el-form-item :label="t('settings.promptLabel')">
+          <el-input v-model="styleForm.prompt" type="textarea" :rows="5" maxlength="4000" />
+        </el-form-item>
+        <el-form-item :label="t('settings.enabledLabel')">
+          <el-switch v-model="styleForm.is_active" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="savingStyle" @click="styleDialog = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="savingStyle" @click="submitStyle">{{ t('common.save') }}</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -311,4 +506,6 @@ async function saveBinding(row: AgentBinding): Promise<void> {
 .binding-card { padding: 12px 0; border-bottom: 1px solid var(--color-border); }
 .binding-card:last-of-type { border-bottom: none; }
 .binding-title { font-weight: 500; margin-bottom: 8px; }
+.style-fields { display:grid; grid-template-columns:1fr 1fr 130px; gap:12px; }
+@media(max-width:560px) { .style-fields { grid-template-columns:1fr; gap:0; } }
 </style>

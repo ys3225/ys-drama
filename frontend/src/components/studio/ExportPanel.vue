@@ -404,7 +404,7 @@ onUnmounted(() => {
 .viewer { grid-column:1; grid-row:1; position:sticky; top:0; }
 section { min-width:0; border-radius:14px; background:var(--color-surface); border:1px solid var(--color-border); padding:20px; }
 h3 { margin:0; font-size:17px; }
-.passed { color:#65d6b0; }
+.passed { color:#50c99b; }
 .notice { color:var(--color-primary); }
 .records { max-height:215px; overflow:auto; margin-top:12px; }
 .records .line { padding:12px 0; border-top:1px solid var(--color-border); font-size:13px; }

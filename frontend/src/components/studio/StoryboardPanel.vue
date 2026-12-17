@@ -376,8 +376,8 @@ onUnmounted(() => window.removeEventListener('keydown', shortcuts))
               <b>{{ item.title || t('studio.storyboardPanel.untitled') }}</b>
               <small>{{ busy(item) ? t('studio.videosPanel.statusSubmitting') : item.shot_type || t(item.video_url ? 'studio.videosPanel.statusCompleted' : 'ui.missing') }} · {{ item.duration }}s</small>
             </div>
-            <el-icon v-if="flagged(item)" color="#ffbc58" :aria-label="t('ui.flagged')"><Warning /></el-icon>
-            <el-icon v-else-if="item.video_url" color="#65d6b0"><CircleCheck /></el-icon>
+            <el-icon v-if="flagged(item)" color="#f1c385" :aria-label="t('ui.flagged')"><Warning /></el-icon>
+            <el-icon v-else-if="item.video_url" color="#50c99b"><CircleCheck /></el-icon>
           </button>
         </div>
         <div class="line foot">

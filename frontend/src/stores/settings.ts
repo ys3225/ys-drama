@@ -54,6 +54,21 @@ export const useSettingsStore = defineStore('settings', () => {
     await loadAll()
   }
 
+  async function addStyle(payload: Omit<StylePreset, 'id'>): Promise<void> {
+    await settingsApi.createStyle(payload)
+    await loadAll()
+  }
+
+  async function editStyle(id: number, payload: Partial<Omit<StylePreset, 'id'>>): Promise<void> {
+    await settingsApi.updateStyle(id, payload)
+    await loadAll()
+  }
+
+  async function removeStyle(id: number): Promise<void> {
+    await settingsApi.deleteStyle(id)
+    await loadAll()
+  }
+
   async function editBinding(
     agentType: string,
     payload: { prompt_path: string; skill_paths: string[] },
@@ -74,6 +89,9 @@ export const useSettingsStore = defineStore('settings', () => {
     addConfig,
     editConfig,
     removeConfig,
+    addStyle,
+    editStyle,
+    removeStyle,
     editBinding,
   }
 })
