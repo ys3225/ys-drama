@@ -1,13 +1,20 @@
-# ai-drama · AI 短剧生成平台
+# ys-drama · AI 短剧生成平台
 
 Python + Vue 3 实现的 AI 短剧自动化生产平台：小说 → 剧本 → 资产 → 分镜 → 生视频 → 成片。
 
 完整方案见 [PLAN.md](./PLAN.md)。
 
+## 获取代码
+
+```powershell
+git clone https://github.com/ys3225/ys-drama.git
+Set-Location ys-drama
+```
+
 ## 项目结构
 
 ```
-ai-drama/
+ys-drama/
 ├── backend/            # FastAPI 后端（uv 工程，src 布局）
 │   ├── src/app/        # api → services → repositories → models
 │   ├── workspace/      # 11 份提示词/技能（Agent 从这里读，勿随意改）
@@ -130,3 +137,7 @@ uv run --frozen --all-extras python scripts/smoke_compose.py
 - **分层**：`api → services → repositories → models`，路由层不写业务逻辑
 - **工具名**：Agent 工具名以 `workspace/` 提示词为准，由 `tests/test_agents/test_tool_registry.py` 强制校验
 - **代码风格**：Ruff（line-length 100），提交前跑 `ruff check` 与 `ruff format`
+
+## 开源协议
+
+本项目采用 [MIT License](./LICENSE) 开源。前端界面使用的 [Lucide](https://lucide.dev/) 图标遵循其自身的 [ISC 许可证](./docs/frontend-review/Lucide-LICENSE.txt)。
