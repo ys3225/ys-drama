@@ -8,6 +8,7 @@ import {
   retryTask,
   type CreateImagePayload,
   type CreateVideoPayload,
+  type TaskCreated,
   type TaskItem,
   type TaskMeta,
 } from '@/api/tasks'
@@ -22,6 +23,16 @@ export const useTaskStore = defineStore('task', () => {
   const error = ref('')
   let timer: ReturnType<typeof setInterval> | null = null
   let pollDramaId: number | undefined
+  let pollEpisodeId: number | undefined
+  let revision = 0
+  // 切集后丢弃上一页的响应，同一页并行提交的多个镜头仍可分别返回。
+  let view = 0
+  let fetching = false
+  const paused = ref(false)
+
+  function readTasks() {
+    return getTasks({ drama_id: pollDramaId, episode_id: pollEpisodeId, limit: 50, include_active: true })
+  }
 
   const activeCount = computed(() => tasks.value.filter((t) => isActive(t)).length)
 
@@ -29,102 +40,127 @@ export const useTaskStore = defineStore('task', () => {
     return ACTIVE.has(task.status ?? '')
   }
 
-  async function load(dramaId?: number): Promise<void> {
+  async function load(): Promise<void> {
+    if (paused.value || !pollEpisodeId) return
+    const current = ++revision
     loading.value = true
     try {
-      tasks.value = await getTasks({ drama_id: dramaId, limit: 50 })
+      const fresh = await readTasks()
+      if (current !== revision) return
+      tasks.value = fresh
+      if (fresh.some(isActive)) ensurePolling()
       error.value = ''
     } catch (e) {
-      error.value = e instanceof Error ? e.message : String(e)
+      if (current === revision) error.value = e instanceof Error ? e.message : String(e)
     } finally {
-      loading.value = false
+      if (current === revision) loading.value = false
     }
   }
 
   async function loadMeta(): Promise<void> {
+    const page = view
     try {
-      meta.value = await getTaskMeta()
+      const result = await getTaskMeta()
+      if (view === page) meta.value = result
     } catch {
-      meta.value = null
+      if (view === page) meta.value = null
     }
   }
 
-  async function generateImage(payload: CreateImagePayload): Promise<TaskItem | null> {
+  async function submit(send: () => Promise<TaskCreated>): Promise<TaskItem | null> {
+    const page = view
     error.value = ''
     try {
-      const created = await createImageTask(payload)
-      tasks.value = [created.task, ...tasks.value]
+      const { task } = await send()
+      if (page !== view || !pollEpisodeId || task.drama_id !== pollDramaId) return task
+      revision++
+      loading.value = false
+      tasks.value = [task, ...tasks.value.filter(t => t.id !== task.id)]
       ensurePolling()
-      return created.task
+      return task
     } catch (e) {
-      error.value = extractMessage(e)
+      if (page === view) error.value = extractMessage(e)
       return null
     }
   }
 
-  async function generateVideo(payload: CreateVideoPayload): Promise<TaskItem | null> {
-    error.value = ''
-    try {
-      const created = await createVideoTask(payload)
-      tasks.value = [created.task, ...tasks.value]
-      ensurePolling()
-      return created.task
-    } catch (e) {
-      error.value = extractMessage(e)
-      return null
-    }
+  function generateImage(payload: CreateImagePayload): Promise<TaskItem | null> {
+    return submit(() => createImageTask(payload))
   }
 
-  async function retry(id: number): Promise<TaskItem | null> {
-    error.value = ''
-    try {
-      const created = await retryTask(id)
-      replace(created.task)
-      ensurePolling()
-      return created.task
-    } catch (e) {
-      error.value = extractMessage(e)
-      return null
-    }
+  function generateVideo(payload: CreateVideoPayload): Promise<TaskItem | null> {
+    return submit(() => createVideoTask(payload))
+  }
+
+  function retry(id: number, confirmResubmit = false): Promise<TaskItem | null> {
+    return submit(() => retryTask(id, confirmResubmit))
   }
 
   /** 轮询：只在有未完成任务时开启，全部结束自动停，避免空转 */
   function ensurePolling(): void {
-    if (timer || !meta.value?.queue_enabled) return
+    if (paused.value || timer || !pollEpisodeId || meta.value?.queue_enabled === false) return
     timer = setInterval(() => void tick(), 2000)
+  }
+
+  /** 登录过期时保留当前分集与任务，重新登录后立即加载进度。 */
+  function setPollingPaused(value: boolean): void {
+    if (paused.value === value) return
+    paused.value = value
+    if (paused.value) {
+      revision++
+      loading.value = false
+      if (timer) clearInterval(timer)
+      timer = null
+    } else if (pollEpisodeId) {
+      if (tasks.value.some(isActive)) ensurePolling()
+      void load()
+    }
   }
 
   async function tick(): Promise<void> {
     if (!tasks.value.some(isActive)) {
-      stopPolling()
+      if (timer) clearInterval(timer)
+      timer = null
       return
     }
+    if (paused.value || fetching || loading.value) return
+    fetching = true
+    const current = revision
     try {
-      const fresh = await getTasks({ drama_id: pollDramaId, limit: 50 })
-      tasks.value = fresh
+      const fresh = await readTasks()
+      if (revision === current) tasks.value = fresh
     } catch {
       // 轮询失败不打断用户操作，下一轮再试
+    } finally {
+      fetching = false
     }
   }
 
-  function startPolling(dramaId?: number): void {
+  async function startPolling(dramaId: number, episodeId: number): Promise<void> {
+    stopPolling()
     pollDramaId = dramaId
-    ensurePolling()
+    pollEpisodeId = episodeId
+    tasks.value = []
+    await Promise.all([loadMeta(), load()])
   }
 
   function stopPolling(): void {
+    view++
+    revision++
+    error.value = ''
+    meta.value = null
+    pollDramaId = undefined
+    pollEpisodeId = undefined
+    loading.value = false
     if (timer) {
       clearInterval(timer)
       timer = null
     }
   }
 
-  function replace(task: TaskItem): void {
-    tasks.value = tasks.value.map((t) => (t.id === task.id ? task : t))
-  }
-
   return {
     tasks,
+    paused,
     meta,
     loading,
     error,
@@ -137,6 +173,7 @@ export const useTaskStore = defineStore('task', () => {
     retry,
     startPolling,
     stopPolling,
+    setPollingPaused,
   }
 })
 

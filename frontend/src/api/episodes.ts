@@ -28,6 +28,9 @@ export interface EpisodeCreate {
 }
 
 export interface EpisodeUpdate extends Partial<Omit<EpisodeCreate, 'drama_id'>> {
+  image_config_id?: number | null
+  video_config_id?: number | null
+  resolution?: string
   video_url?: string
   status?: string
 }

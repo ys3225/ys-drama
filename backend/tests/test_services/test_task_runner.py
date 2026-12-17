@@ -6,12 +6,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
+from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.adapters.base import ProviderError
+from app.agents.tools.agent_tools import AgentTools
 from app.config import settings
 from app.core.security import encrypt_secret
 from app.models.asset import Character, Storyboard
@@ -19,6 +23,7 @@ from app.models.config import AIServiceConfig
 from app.models.drama import Drama, Episode
 from app.models.task import Asset, SysTask
 from app.services import task_runner
+from app.services.task_queue import TaskQueue
 from app.services.task_runner import poll_interval, run_task
 
 
@@ -53,9 +58,7 @@ async def _seed(
         episode = Episode(drama_id=drama.id, episode_number=1, title="第一集")
         session.add(episode)
         await session.flush()
-        storyboard = Storyboard(
-            episode_id=episode.id, storyboard_number=1, video_prompt="推近"
-        )
+        storyboard = Storyboard(episode_id=episode.id, storyboard_number=1, video_prompt="推近")
         session.add(storyboard)
         await session.flush()
 
@@ -228,9 +231,7 @@ def _ark_handler(record: list[tuple[str, str]], *, poll_times: int = 2) -> objec
         record.append((request.method, request.url.path))
         path = request.url.path
         if path.endswith("images/generations"):
-            return httpx.Response(
-                200, json={"data": [{"url": "https://p9.byteimg.com/a.png"}]}
-            )
+            return httpx.Response(200, json={"data": [{"url": "https://p9.byteimg.com/a.png"}]})
         if path.endswith("contents/generations/tasks"):
             return httpx.Response(200, json={"id": "cgt-1"})
         state["polls"] += 1
@@ -247,9 +248,7 @@ def _ark_handler(record: list[tuple[str, str]], *, poll_times: int = 2) -> objec
     return handler
 
 
-async def _seed_ark(
-    factory: async_sessionmaker[AsyncSession], kind: str
-) -> tuple[int, int]:
+async def _seed_ark(factory: async_sessionmaker[AsyncSession], kind: str) -> tuple[int, int]:
     async with factory() as session:
         drama = Drama(title="ark 集成剧")
         session.add(drama)
@@ -399,6 +398,7 @@ def test_media_options_merge_config_and_task() -> None:
         "resolution": "1080p",
         "ratio": "16:9",
         "param_style": "body",
+        "with_audio": True,
         "unrelated": "ignored",
     }
     params = {"resolution": "720p", "attempt": 0}
@@ -408,6 +408,7 @@ def test_media_options_merge_config_and_task() -> None:
     assert merged["resolution"] == "720p"  # 任务级优先
     assert merged["ratio"] == "16:9"  # 配置级兜底
     assert merged["param_style"] == "body"
+    assert merged["with_audio"] is True  # 智谱视频音效开关不能被白名单挡掉
     assert "unrelated" not in merged  # 白名单之外不往下传
     assert "attempt" not in merged
 
@@ -425,3 +426,83 @@ def test_media_duration_prefers_task_then_config() -> None:
     # 字符串/布尔等脏值不认，回落给适配器默认值，避免把 "5" 传成非数字
     assert task_runner.media_duration({"duration": "4"}, {}) is None
     assert task_runner.media_duration({}, {"duration": True}) is None
+
+
+async def test_only_one_worker_can_claim_same_task(
+    ark_env: list[tuple[str, str]], session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """同一个任务号意外入队两次，仍然只会提交一次。"""
+    task_id, _ = await _seed_ark(session_factory, "image")
+    await asyncio.gather(run_task(task_id), run_task(task_id))
+    assert [method for method, _ in ark_env] == ["POST"]
+    assert (await _task(session_factory, task_id)).status == "completed"
+
+
+async def test_queue_reopens_after_lifespan_shutdown() -> None:
+    """同一进程重新启动时能重开队列。"""
+    queue = TaskQueue()
+    await queue.stop()
+    assert queue.closed
+    queue.start()
+    assert not queue.closed
+
+
+async def test_retry_download_never_resubmits(
+    client: AsyncClient,
+    ark_env: list[tuple[str, str]],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """下载失败后只重复下载；已付费任务号和轮询次数保留。"""
+    task_id, _ = await _seed_ark(session_factory, "video")
+
+    async def fail_download(url: str, destination: Path, kind: str = "image") -> int:
+        raise ProviderError("PROVIDER_DOWNLOAD", "模拟下载失败")
+
+    with monkeypatch.context() as scope:
+        scope.setattr(task_runner, "download_media", fail_download)
+        await run_task(task_id)
+    failed = await _task(session_factory, task_id)
+    assert failed.error_code == "PROVIDER_DOWNLOAD"
+    response = await client.post(f"/api/v1/tasks/{task_id}/retry")
+    assert response.status_code == 201
+    await run_task(task_id)
+    task = await _task(session_factory, task_id)
+    assert task.status == "completed" and task.task_id == failed.task_id == "cgt-1"
+    assert task.poll_attempts == failed.poll_attempts == 2
+    assert [method for method, _ in ark_env] == ["POST", "GET", "GET"]
+
+
+async def test_late_video_does_not_attach_after_replacement(
+    ark_env: list[tuple[str, str]],
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """视频在下载期间整集重拆，结果保留在素材库，不能修改旧版或当前镜头。"""
+    task_id, board_id = await _seed_ark(session_factory, "video")
+    download = task_runner.download_media
+
+    async def replace_during_download(url: str, destination: Path, kind: str = "image") -> int:
+        async with session_factory() as session:
+            board = await session.get(Storyboard, board_id)
+            assert board
+            episode = await session.get(Episode, board.episode_id)
+            assert episode
+            tools = AgentTools(session, board.episode_id, episode.drama_id)
+            await tools.save_storyboards(
+                {
+                    "replace_existing": True,
+                    "storyboards": [{"description": "新分镜"}],
+                }
+            )
+            await session.commit()
+        return await download(url, destination, kind)
+
+    monkeypatch.setattr(task_runner, "download_media", replace_during_download)
+    await run_task(task_id)
+    task = await _task(session_factory, task_id)
+    assert task.status == "completed" and task.stage == "archived"
+    async with session_factory() as session:
+        boards = list(await session.scalars(select(Storyboard)))
+        assert len(boards) == 2 and all(not b.video_url for b in boards)
+        assert await session.scalar(select(Asset).where(Asset.video_gen_id == task_id))

@@ -17,8 +17,8 @@ class AIServiceConfigCreate(ORMModel):
     service_type: str = Field(min_length=1, description="text / image / video")
     provider: str | None = None
     name: str = Field(min_length=1)
-    base_url: str = Field(min_length=1)
-    api_key: str = Field(min_length=1, description="明文，入库前加密")
+    base_url: str = ""
+    api_key: str = Field(default="", description="本地 mock 无需凭据，其他服务必填")
     model: str | None = None
     endpoint: str | None = None
     query_endpoint: str | None = None

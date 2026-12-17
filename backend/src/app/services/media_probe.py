@@ -20,8 +20,11 @@ from pathlib import Path
 from app.core.ffmpeg import ffmpeg_path, run_ffmpeg
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
-_SIZE_RE = re.compile(r"(\d{2,5})x(\d{2,5})")
+_SIZE_RE = re.compile(
+    r"^\s*Stream #\d+:\d+[^\n]*?\bVideo:[^\n]*?\b(\d{2,5})x(\d{2,5})\b", re.MULTILINE
+)
 _FORMAT_RE = re.compile(r"Input #0,\s*([^,]+)")
+_AUDIO_RE = re.compile(r"^\s*Stream #\d+:\d+[^\n]*?\bAudio:", re.MULTILINE)
 
 _SUFFIX_FORMATS = {
     ".png": "png",
@@ -42,6 +45,7 @@ class MediaInfo:
     duration: float | None = None
     format: str | None = None
     probe_tool: str | None = None
+    has_audio: bool = False
 
 
 def _normalize_format(raw: str | None) -> str | None:
@@ -93,6 +97,7 @@ def _probe_with_ffmpeg(path: Path) -> MediaInfo:
         duration=duration,
         format=raw_format,
         probe_tool="ffmpeg",
+        has_audio=bool(_AUDIO_RE.search(text)),
     )
 
 

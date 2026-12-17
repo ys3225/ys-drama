@@ -27,8 +27,10 @@ export function breakStoryboards(
   episodeId: number,
   callbacks: AgentStreamCallbacks,
   videoConfigId?: number,
+  targetDuration?: number,
 ): Promise<void> {
   const body: Record<string, unknown> = { episode_id: episodeId }
+  if (targetDuration) body.target_duration = targetDuration
   if (videoConfigId !== undefined) body.video_config_id = videoConfigId
   return streamSse('/api/v1/agent/break-storyboards', body, callbacks)
 }

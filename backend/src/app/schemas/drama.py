@@ -88,5 +88,7 @@ class EpisodeOut(ORMModel):
     video_url: str | None = None
     thumbnail: str | None = None
     resolution: str | None = None
+    image_config_id: int | None = None
+    video_config_id: int | None = None
     created_at: str
     updated_at: str

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.asset import Storyboard
+from app.models.drama import Episode
 from app.models.task import Asset, SysTask, VideoMerge
 from app.repositories.base import BaseRepository
 
@@ -16,6 +18,21 @@ class SysTaskRepository(BaseRepository[SysTask]):
 
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session)
+
+    async def begin_reservation(self) -> None:
+        """在读目标、查重之前先获取 SQLite 写锁，提交后立即释放。
+
+        创建与重试必须共用此事务边界，以免两个并发请求都先读到“无活动任务”。
+        仅在新请求的首个数据库操作中调用，不在事务内等待通道或供应商。
+        """
+        await self.session.execute(text("BEGIN IMMEDIATE"))
+
+    async def active_count(self) -> int:
+        """同一数据库所有排队中和执行中的生成任务总数。"""
+        stmt = select(func.count(SysTask.id)).where(
+            SysTask.status.in_(["processing", "submitting"])
+        )
+        return int(await self.session.scalar(stmt) or 0)
 
     async def list_unfinished(self, limit: int = 100) -> list[SysTask]:
         """启动恢复用：扫描 processing/submitting 状态的任务。"""
@@ -54,15 +71,36 @@ class SysTaskRepository(BaseRepository[SysTask]):
         task_type: str | None = None,
         status: str | None = None,
         limit: int = 50,
+        episode_id: int | None = None,
+        include_active: bool = False,
+        before_id: int | None = None,
     ) -> list[SysTask]:
-        """按筛选条件倒序列出任务（最新在前）。"""
-        stmt = select(SysTask).order_by(SysTask.id.desc()).limit(limit)
+        """按分集过滤分镜，保留同剧共享资产；可附加分页外的活动任务。"""
+        stmt = select(SysTask).order_by(SysTask.id.desc())
         if drama_id is not None:
             stmt = stmt.where(SysTask.drama_id == drama_id)
+        if episode_id is not None:
+            drama = select(Episode.drama_id).where(
+                Episode.id == episode_id, Episode.deleted_at.is_(None)
+            )
+            boards = select(Storyboard.id).where(Storyboard.episode_id == episode_id)
+            stmt = stmt.where(
+                SysTask.drama_id.in_(drama),
+                or_(SysTask.storyboard_id.is_(None), SysTask.storyboard_id.in_(boards)),
+            )
+        if before_id is not None:
+            stmt = stmt.where(SysTask.id < before_id)
         if task_type is not None:
             stmt = stmt.where(SysTask.type == task_type)
         if status is not None:
             stmt = stmt.where(SysTask.status == status)
+        if include_active:
+            latest = stmt.with_only_columns(SysTask.id).limit(limit)
+            stmt = stmt.where(
+                or_(SysTask.id.in_(latest), SysTask.status.in_(["processing", "submitting"]))
+            )
+        else:
+            stmt = stmt.limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

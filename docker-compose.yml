@@ -1,9 +1,9 @@
 # ai-drama 单机部署：后端（FastAPI + ffmpeg）+ 前端（nginx 反代）
 #
 # 用法：
-#   1) cp backend/.env.example backend/.env 并把 SECRET_KEY 换成随机值
+#   1) 配置 backend/.env 中独立的 SECRET_KEY 和 STUDIO_PASSWORD
 #   2) docker compose up -d --build
-#   3) 打开 http://localhost:8080
+#   3) 通过指向 127.0.0.1:8080 的 HTTPS 网关访问
 #
 # 注意：后端任务队列是进程内 asyncio.Queue，必须单 worker 单副本，
 # 因此 backend 不要加 replicas / scale。
@@ -16,10 +16,11 @@ services:
     container_name: ai-drama-backend
     restart: unless-stopped
     env_file:
-      # 没有 .env 也能起来（用代码里的默认值）；生产环境请 cp backend/.env.example backend/.env
+      # 未设置独立密码和密钥时，生产模式将拒绝启动
       - path: ./backend/.env
         required: false
     environment:
+      APP_ENV: production
       # 容器内路径固定，覆盖 .env 里的相对路径
       SQLITE_PATH: /data/ai-drama.sqlite3
       STORAGE_PATH: /data/static
@@ -47,7 +48,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
 
 volumes:
   ai-drama-data:

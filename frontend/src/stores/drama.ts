@@ -7,24 +7,43 @@ import type { Episode, EpisodeCreate, EpisodeUpdate } from '@/api/episodes'
 
 export const useDramaStore = defineStore('drama', () => {
   const dramas = ref<Drama[]>([])
+  const page = ref(1)
+  const total = ref(0)
   const episodes = ref<Episode[]>([])
   const currentDrama = ref<Drama | null>(null)
   const currentEpisode = ref<Episode | null>(null)
   const loading = ref(false)
+  let dramaRequest = 0
+  let episodeRequest = 0
+  let listRequest = 0
+  let listedDramaId: number | undefined
 
-  async function loadDramas(): Promise<void> {
+  const query = ref('')
+  const sort = ref('recent')
+  const listError = ref(false)
+  let libraryRequest = 0
+  async function loadDramas(next = page.value): Promise<void> {
+    const request = ++libraryRequest
+    listError.value = false
     loading.value = true
     try {
-      const data = await dramaApi.listDramas()
+      const data = await dramaApi.listDramas(next, 20, query.value, sort.value)
+      if (request !== libraryRequest) return
+      total.value = data.total
+      page.value = next
       dramas.value = data.items
+    } catch {
+      if (request === libraryRequest) listError.value = true
     } finally {
-      loading.value = false
+      if (request === libraryRequest) loading.value = false
     }
   }
 
   async function getDrama(id: number): Promise<Drama> {
+    const request = ++dramaRequest
+    if (currentDrama.value?.id !== id) currentDrama.value = null
     const drama = await dramaApi.getDrama(id)
-    currentDrama.value = drama
+    if (request === dramaRequest) currentDrama.value = drama
     return drama
   }
 
@@ -37,31 +56,38 @@ export const useDramaStore = defineStore('drama', () => {
   async function updateDrama(id: number, payload: DramaUpdate): Promise<Drama> {
     const updated = await dramaApi.updateDrama(id, payload)
     const index = dramas.value.findIndex((d) => d.id === id)
-    if (index >= 0) dramas.value[index] = updated
+    if (index >= 0) dramas.value[index] = { ...dramas.value[index], ...updated, cover: updated.thumbnail }
     if (currentDrama.value?.id === id) currentDrama.value = updated
     return updated
   }
 
   async function deleteDrama(id: number): Promise<void> {
     await dramaApi.deleteDrama(id)
-    dramas.value = dramas.value.filter((d) => d.id !== id)
+    await loadDramas(dramas.value.length === 1 ? Math.max(1, page.value - 1) : page.value)
   }
 
   async function loadEpisodes(dramaId: number): Promise<Episode[]> {
+    const request = ++listRequest
+    if (listedDramaId !== dramaId) episodes.value = []
+    listedDramaId = dramaId
     const data = await episodeApi.listEpisodes(dramaId)
-    episodes.value = data.items
+    if (request === listRequest) episodes.value = data.items
     return data.items
   }
 
   async function getEpisode(id: number): Promise<Episode> {
+    const request = ++episodeRequest
+    if (currentEpisode.value?.id !== id) currentEpisode.value = null
     const episode = await episodeApi.getEpisode(id)
-    currentEpisode.value = episode
+    if (request === episodeRequest) currentEpisode.value = episode
     return episode
   }
 
   async function addEpisode(payload: EpisodeCreate): Promise<Episode> {
     const created = await episodeApi.createEpisode(payload)
-    episodes.value.push(created)
+    if (listedDramaId === created.drama_id && !episodes.value.some(ep => ep.id === created.id)) {
+      episodes.value.push(created)
+    }
     return created
   }
 
@@ -69,7 +95,10 @@ export const useDramaStore = defineStore('drama', () => {
     const updated = await episodeApi.updateEpisode(id, payload)
     const index = episodes.value.findIndex((e) => e.id === id)
     if (index >= 0) episodes.value[index] = updated
-    if (currentEpisode.value?.id === id) currentEpisode.value = updated
+    if (currentEpisode.value?.id === id) {
+      episodeRequest++
+      currentEpisode.value = updated
+    }
     return updated
   }
 
@@ -88,6 +117,9 @@ export const useDramaStore = defineStore('drama', () => {
 
   return {
     dramas,
+    query, sort, listError,
+    page,
+    total,
     episodes,
     currentDrama,
     currentEpisode,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 
@@ -24,15 +26,17 @@ async def list_dramas(
     session: SessionDep,
     page: int = 1,
     page_size: int = 20,
+    q: str = "",
+    sort: Literal["recent", "title", "id"] = "id",
 ) -> dict[str, object]:
     """分页列出剧集（默认按 id 倒序）。"""
     repo = DramaRepository(session)
-    offset = (max(page, 1) - 1) * max(page_size, 1)
-    items = await repo.list(offset=offset, limit=min(max(page_size, 1), 100))
-    total = await repo.count()
+    page_size = min(max(page_size, 1), 100)
+    page = max(page, 1)
+    items, total = await repo.library(q.strip(), sort, (page - 1) * page_size, page_size)
     return ok(
         {
-            "items": [_to_out(item) for item in items],
+            "items": [{**_to_out(item), **info} for item, info in items],
             "total": total,
             "page": page,
             "page_size": page_size,
@@ -47,6 +51,7 @@ async def create_drama(
 ) -> dict[str, object]:
     """新建剧集。"""
     data = payload.model_dump(exclude_unset=True)
+    data.setdefault("total_episodes", 0)
     drama = await DramaRepository(session).add(Drama(**data))
     return ok(_to_out(drama), "created")
 

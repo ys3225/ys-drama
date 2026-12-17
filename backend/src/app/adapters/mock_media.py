@@ -89,17 +89,18 @@ def write_placeholder_mp4(path: Path, seed: int) -> None:
     path.write_bytes(ftyp + free + mdat)
 
 
-def _write_with_ffmpeg(path: Path, seed: int, duration: int) -> bool:
+def _write_with_ffmpeg(path: Path, seed: int, duration: int, portrait: bool = False) -> bool:
     """用 ffmpeg 生成 2~5 秒纯色视频；成功返回 True。"""
     r, g, b = _PALETTE[seed % len(_PALETTE)]
     color = f"0x{r:02X}{g:02X}{b:02X}"
+    width, height = (_HEIGHT, _WIDTH) if portrait else (_WIDTH, _HEIGHT)
     try:
         result = run_ffmpeg(
             [
                 "-f",
                 "lavfi",
                 "-i",
-                f"color=c={color}:s={_WIDTH}x{_HEIGHT}:d={duration}:r=24",
+                f"color=c={color}:s={width}x{height}:d={duration}:r=24",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -122,7 +123,7 @@ def materialize(request: MediaRequest, destination: Path, seed: int) -> bool:
         write_png(destination, seed)
         return False
     duration = max(2, min(5, request.duration or 2))
-    if _write_with_ffmpeg(destination, seed, duration):
+    if _write_with_ffmpeg(destination, seed, duration, request.options.get("ratio") == "9:16"):
         return False
     write_placeholder_mp4(destination, seed)
     return True

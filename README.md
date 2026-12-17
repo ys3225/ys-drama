@@ -21,87 +21,92 @@ ai-drama/
 └── PLAN.md             # 完整方案与实施路线
 ```
 
-## 后端快速开始
+## 本机快速开始
 
-环境要求：Python 3.11+、uv。
+下列命令在 Windows PowerShell 中运行。准备 Python 3.11 或更高版本、uv、Node.js 22 和 npm。用本机 FFmpeg 合成时，确保 `ffmpeg`、`ffprobe` 在 PATH 中，FFmpeg 支持 libass，系统已安装 `SUBTITLE_FONT` 指定的中文字体。
 
-```bash
-cd backend
-uv sync --all-extras        # 安装依赖（含 dev）
-cp .env.example .env        # 配置环境变量（SECRET_KEY 务必替换）
-uv run pytest               # 跑测试
-uv run ruff check src tests # lint
-uv run uvicorn app.main:app --reload   # 启动服务，默认 5679 端口
+### 启动后端
+
+在仓库根目录执行。已有 `backend/.env` 时保留原配置。测试已有项目的副本时，把 `SQLITE_PATH` 和 `STORAGE_PATH` 都改到独立目录。
+
+```powershell
+Set-Location backend
+uv sync --frozen --all-extras
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+uv run --frozen --all-extras uvicorn app.main:app --host 127.0.0.1 --port 5679 --reload
 ```
 
-启动后验证：
+首次启动会建表并补齐厂商预设、风格、Agent 绑定。开发模式留空 `STUDIO_PASSWORD` 时免登录，仅限本机使用。保存真实 API Key 前先设置并妥善保管独立的随机 `SECRET_KEY`。
 
-```bash
-curl http://localhost:5679/api/v1/health
+### 启动前端
+
+另开一个 PowerShell，从仓库根目录检查后端并启动前端。
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:5679/api/v1/health
+Set-Location frontend
+npm.cmd ci
+npm.cmd run dev
 ```
 
-## 前端快速开始
+打开 [工作室](http://127.0.0.1:3013)。Vite 将 `/api` 和 `/static` 代理到本机后端。`npm.cmd run build` 会先做类型检查，再构建到 `frontend/dist/`。
 
-```bash
-cd frontend
-npm install
-npm run dev                 # http://127.0.0.1:3013
-```
+## 本机合并启动
 
-开发期 Vite 把 `/api` 与 `/static` 代理到后端 `127.0.0.1:5679`，所以**后端要先启动**。
-生产构建：`npm run build`（先跑 vue-tsc 类型检查，再出 `dist/`）。
+完成前端构建并关闭旧的 5679 后端后，可以在仓库根目录运行 `backend\.venv\Scripts\python.exe -X utf8 backend\scripts\local_studio.py`。打开 [本机工作室](http://127.0.0.1:5679/) 即可。开发时仍可按上文分开启动前后端。
 
-## 部署（Docker Compose）
+## 分镜连续性和发布检查
 
-前置：Docker 20+、Docker Compose v2。
+[《匠心》逐镜审片与补拍清单](docs/匠心-审片与补拍清单.md)列出了新版工作台的操作和验收方法。
 
-```bash
-cp backend/.env.example backend/.env
-# 把 SECRET_KEY 换成随机值：
-#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+后端启动时自动补充可空的分镜场号列。剧本使用 `## S01 | 地点 | 时间` 等场号时，旧分镜需先在编辑窗逐镜填写场号，才能重新正式导出。未核对场次、漏场、乱序、重复视频和待重制镜头只生成预览。旧成片保留。没有场号的自由文本仍可合成，剧情完整性需要人工确认。
+
+## 免费跑通视频和导出
+
+1. 创建短剧和分集，进入「分镜拆解」，在「本集模型」里确认视频为「本地测试视频（免费）」`mock / mock-video`。
+2. 手动添加分镜，填写画面描述和台词，逐镜点击「生视频」。这条路径可以跳过 AI 改写、资产提取和生图。真实文本、图片模型仍可能收费。
+3. 等待视频回填，进入「合成导出」生成预览。刷新后可以从历史记录重新打开。含测试片段或缺镜的合成只作预览，保留已有正式成片。
+
+本地模型通过 FFmpeg 生成 2 至 5 秒的纯色片段，无需 API Key，不调用外部视频服务。仅当库中没有视频配置时，启动才会创建免费默认项。旧库若没有这一项，在设置中新增 `video` 类型，厂商选 `mock`，模型填 `mock-video`，地址使用 `https://mock.invalid`，再为测试分集明确选用它。**已有视频配置可能收费，请先核对本集选择。**
+
+## 单机部署（Docker Compose）
+
+适用于共享同一权限的受信任工作室。需要 Docker、Compose v2.24 或更高版本及独立的 HTTPS 反向代理。升级已有环境前先停写，按[备份与恢复](./docs/BACKUP.md)保存数据库、素材和对应版本，另行保管环境配置与原始密钥。
+
+1. 在仓库根目录准备 `backend/.env`。仅在文件不存在时从 `backend/.env.example` 复制。
+2. 新部署设置两个独立随机值，`SECRET_KEY` 至少 32 字符，`STUDIO_PASSWORD` 至少 16 字符。可分别运行 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 生成。已有密文依赖原密钥，禁止直接覆盖。旧密钥不符合要求时先在隔离副本验证迁移或重新录入流程。
+3. 保持 `TASK_QUEUE_ENABLED=true`。Compose 强制使用生产模式、容器数据路径和 `Noto Sans CJK SC` 字体，镜像已包含 FFmpeg 和中文字体。
+4. 在同一主机上通过 HTTPS 网关将站点整体代理到 `127.0.0.1:8080`。生产会话使用 Secure Cookie。保留视频 Range 请求，为 `/api/v1/agent/` 关闭响应缓冲并设置足够长的读取超时。保持后端 `127.0.0.1:5679` 仅本机可达。
+
+```powershell
+docker compose config --quiet
 docker compose up -d --build
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:5679/api/v1/health
 ```
 
-访问 `http://<服务器>:8080`（前端 nginx，`/api` 已反代到后端）。
-数据落在名为 `ai-drama-data` 的卷里（SQLite + 生成素材），重建容器不会丢。
+用配置好的 HTTPS 域名登录工作室。SQLite 和素材保存在 Compose 的 `ai-drama-data` 命名卷。队列与会话保存在进程内，**后端只能运行一个 worker、一个副本**。重启后需重新登录。正式录入前检查[上线清单](./docs/PRODUCTION_READINESS.md)。
 
-几个必须知道的部署约束：
+## 发布前验证
 
-| 约束 | 原因 / 做法 |
-|---|---|
-| **后端只能单 worker、单副本** | 任务队列是进程内 `asyncio.Queue`；多 worker 会各跑一套队列，任务卡在没被消费的那份里。不要加 `--workers`，不要 `deploy.replicas` |
-| **必须装 ffmpeg + 中文字体** | 成片拼接与 ASS 字幕烧录依赖 ffmpeg/libass；镜像已装 `ffmpeg` 与 `fonts-noto-cjk`，并把 `SUBTITLE_FONT` 设为 `Noto Sans CJK SC`。若沿用微软雅黑，容器里找不到字形会渲染成方框 |
-| **SSE 要关 nginx 缓冲** | Agent 是流式输出，`proxy_buffering on` 会让 token 攒成一坨才吐；`docker/nginx.conf` 里 `/api/v1/agent/` 已单独 `proxy_buffering off` |
-| **参考图要给公网地址** | 视频模型引用本地参考图时，供应商要能访问到图；设置 `PUBLIC_BASE_URL` 指向可公网访问的域名 |
-| **限额别拉满** | 厂商多按 RPM 限流，只调并发没用；必要时设 `IMAGE_CHANNEL_RPM` / `VIDEO_CHANNEL_RPM`（次/分钟） |
+安装上述依赖后，在仓库根目录执行。装有 GNU Make 的环境也可以使用 `make check` 和 `make smoke`。
 
-只在本机跑（不走 Docker）也可以，见上面两节的快速开始；此时 `SUBTITLE_FONT` 保持默认的微软雅黑即可。
-
-## 发布前检查
-
-```bash
-make check      # ruff check + pytest + vue-tsc + vite build
+```powershell
+Set-Location backend
+uv run --frozen --all-extras ruff check src tests scripts/init_db.py scripts/smoke_compose.py
+uv run --frozen --all-extras python -m pytest -q
+Set-Location ../frontend
+npm.cmd test
+npm.cmd run build
+Set-Location ../backend
+uv run --frozen --all-extras python scripts/smoke_compose.py
 ```
 
-## 当前进度
+最后一步需要 Docker。脚本会创建独立 Compose 项目和临时数据卷，验证 HTTPS 登录、免费生成、重复导出、备份恢复，最后清理测试环境。
 
-- [x] 阶段 0：标准工程骨架 + 19 工具注册表测试
-- [x] 阶段 1：FastAPI 入口、配置/安全/路径防护、21 张表、仓储层、剧集与分集 CRUD
-- [x] 阶段 2：设置页（API Key 加密入库、Agent 绑定可编辑）
-- [x] 阶段 3：剧本改写 + 资产提取 Agent（SSE 流式 + 工具落库）
-- [x] 阶段 4：生成链路（适配器层、分通道队列、轮询阶梯、安全下载、落盘入资产）
-- [x] 阶段 5：分镜拆解 + 成片合成（分镜 REST、逐镜生视频、ffmpeg 拼接与字幕烧录）
-- [x] 阶段 6：打磨（断点恢复细化、通道限速、429 退避、界面中英双语、Docker 部署）
-- [x] 真实文生图接入：`doubao-seedream-4-0-20260415`（方舟 `images/generations`），
-      支持文生图与参考图生图；人像默认竖版 `1728x2304`、道具 `2048x2048`、场景 `2K`
-- [x] 真实生视频接入：请求契约与配置已就位（设置页 video 配置 id=5，
-      `doubao-seedance-1-0-pro-fast-251015`，Key 复用文本模型）
-- [ ] 生视频可用性：**卡在账号开通**，不是代码 —— 实测该账号下
-      `doubao-seedance-1-0-pro-fast-251015` 返回 `InvalidEndpointOrModel.NotFound`（该型号已下线），
-      清单里其余 5 个视频模型（seedance 2.0 / 2.0-fast / 2.0-mini / 2.5 / 2.5-flash）
-      全部 `ModelNotOpen`（未开通）。在方舟控制台「模型开通」开通任一视频模型后，
-      把设置页 video 配置的模型 ID 改成它即可，无需改代码
-- [ ] 待补：配音、BGM、转场（阶段 6 之后的增强项）
+## 后续切换真实视频
+
+保留免费配置，新增方舟 `ark` 视频配置，**创建时取消「默认」**，只在一个测试分集选择。使用账号已开通的模型或接入点。当前适配器接受 4 至 12 秒的镜头，本地参考图通过 data URL 传递，无需公开素材目录。先落实[付费试跑与发布验收](./docs/PRODUCTION_READINESS.md)，再扩大使用范围。接入其他协议需要实现并注册 `MediaAdapter`。
 
 ### 生视频参数怎么写（很重要）
 

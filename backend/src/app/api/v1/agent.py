@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
+import httpx
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -27,13 +28,16 @@ from app.agents.tools.agent_tools import (
     STORYBOARD_TOOLS,
 )
 from app.core.database import AsyncSessionLocal
+from app.core.logging import logger
 from app.dependencies import SessionDep
 from app.models.drama import Episode
 from app.services.ai_config import (
     ConfigNotFoundError,
     get_media_config,
-    get_text_config,
+    get_text_config_chain,
 )
+from app.services.llm_client import LLMError
+from app.services.script_versions import ScriptConflictError
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -54,6 +58,7 @@ class ExtractIn(BaseModel):
 
 
 class BreakStoryboardsIn(BaseModel):
+    target_duration: int | None = Field(None, ge=2, le=3600)
     episode_id: int
     config_id: int | None = None
     video_config_id: int | None = Field(
@@ -67,7 +72,8 @@ def _sse(event: str, data: str) -> str:
 
     文本中原样保留换行（SSE 允许多行 data，前端 useSse 会按 \\n 重新拼接）。
     """
-    return f"event: {event}\ndata: {data}\n\n"
+    lines = data.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return f"event: {event}\n" + "".join(f"data: {line}\n" for line in lines) + "\n"
 
 
 async def _stream_agent(
@@ -78,6 +84,8 @@ async def _stream_agent(
     tools_def: list[dict[str, object]],
     user_instruction: str,
     content: str | None = None,
+    video_provider: str = "",
+    target_duration: int | None = None,
 ) -> StreamingResponse:
     """构造 SSE StreamingResponse，worker 用独立 session 跑 agent。"""
     queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
@@ -90,34 +98,48 @@ async def _stream_agent(
         async with AsyncSessionLocal() as session:
             try:
                 ep = await session.get(Episode, episode_id)
-                if ep is None:
+                if ep is None or ep.deleted_at is not None:
                     await emit("error", "分集不存在")
                     return
                 if content is not None:
                     ep.content = content
                     await session.flush()
 
-                config = await get_text_config(session, "text", config_id)
+                config, fallbacks = await get_text_config_chain(session, "text", config_id)
                 await emit("node", f"使用模型 {config.model}")
+
+                async def on_fallback(name: str) -> None:
+                    await emit("node", f"主模型限流，已自动切换到备用模型：{name}")
+
                 text = await run_agent_stream(
                     session=session,
                     episode_id=episode_id,
                     drama_id=ep.drama_id,
                     config=config,
+                    fallbacks=fallbacks,
+                    on_fallback=on_fallback,
                     agent_type=agent_type,
                     tools_def=tools_def,
                     user_instruction=user_instruction,
                     emit=emit,
+                    video_provider=video_provider,
+                    target_duration=target_duration,
                     lang=content_lang,
                 )
                 await session.commit()
                 await emit("done", text)
-            except ConfigNotFoundError as exc:
+            except (ConfigNotFoundError, LLMError, ScriptConflictError) as exc:
                 await session.rollback()
                 await emit("error", str(exc))
+            except (httpx.TimeoutException, TimeoutError):
+                await session.rollback()
+                await emit("error", "模型响应超时，未保存本次生成结果。请检查配置后重试")
             except Exception as exc:  # noqa: BLE001 - SSE 必须兜住所有异常，否则流断裂
                 await session.rollback()
-                await emit("error", f"处理失败：{type(exc).__name__}: {exc}")
+                logger.error(
+                    "agent %s episode %s failed: %s", agent_type, episode_id, type(exc).__name__
+                )
+                await emit("error", "处理失败，请稍后重试")
             finally:
                 await queue.put(None)
 
@@ -125,14 +147,21 @@ async def _stream_agent(
         task = asyncio.create_task(worker())
         try:
             while True:
-                item = await queue.get()
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15)
+                except TimeoutError:
+                    # 供应商思考时间可能超过代理的空闲超时。
+                    yield ": keep-alive\n\n"
+                    continue
                 if item is None:
+                    await task
                     break
                 event, data = item
                 yield _sse(event, data)
         finally:
             if not task.done():
                 task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     return StreamingResponse(
         event_stream(),
@@ -149,7 +178,7 @@ async def _stream_agent(
 async def rewrite_script(session: SessionDep, payload: RewriteIn) -> StreamingResponse:
     """小说 → 格式化剧本。原文取分集 content，可用 content 覆盖。"""
     ep = await session.get(Episode, payload.episode_id)
-    if ep is None:
+    if ep is None or ep.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="分集不存在")
     return await _stream_agent(
         episode_id=payload.episode_id,
@@ -169,7 +198,7 @@ async def rewrite_script(session: SessionDep, payload: RewriteIn) -> StreamingRe
 async def extract_assets(session: SessionDep, payload: ExtractIn) -> StreamingResponse:
     """从剧本提取角色/场景/道具，去重后落库并关联到当前集。"""
     ep = await session.get(Episode, payload.episode_id)
-    if ep is None:
+    if ep is None or ep.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="分集不存在")
     return await _stream_agent(
         episode_id=payload.episode_id,
@@ -195,22 +224,45 @@ async def break_storyboards(
     视频配置把模型名与时长上限写进指令；取不到就按通用写法，不阻断流程。
     """
     ep = await session.get(Episode, payload.episode_id)
-    if ep is None:
+    if ep is None or ep.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="分集不存在")
 
-    instruction = (
-        "请读取当前分集的剧本与资产上下文，按叙事节拍拆解为 8-15 秒的分镜段落，"
-        "并调用 save_storyboards 保存整集分镜（第一批带 replace_existing: true）。"
+    video_id = (
+        payload.video_config_id if payload.video_config_id is not None else ep.video_config_id
     )
     try:
-        video = await get_media_config(session, "video", payload.video_config_id)
-    except ConfigNotFoundError:
+        video = await get_media_config(session, "video", video_id)
+    except ConfigNotFoundError as exc:
+        if video_id is not None:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         video = None
+    duration = {
+        "zhipu": "5 秒或 10 秒（只允许这两档，优先 5 秒）",
+        "mock": "2-5 秒",
+    }.get(video.provider if video else "", "4-12 秒")
+    instruction = (
+        f"请读取当前分集的剧本与资产上下文，按叙事节拍拆解为 {duration}的分镜段落，"
+        "按 script_scenes 场号依序完整覆盖，每镜用 script_scene 写原场号数字，从第 1 镜连续编号。"
+        "并调用 save_storyboards 保存整集分镜（第一批带 replace_existing: true）。"
+    )
+    if payload.target_duration:
+        if video and video.provider == "zhipu" and payload.target_duration % 5:
+            raise HTTPException(422, "智谱拆解目标需为 5 秒的倍数")
+        instruction += (
+            f"所有镜头的 duration 总和必须严格等于 {payload.target_duration} 秒。"
+            "优先一场一镜，合并次要动作，避免额外空镜，确保最后一场有足够时间。"
+        )
     if video is not None:
         instruction += (
             f"\n\n本次视频模型：{video.model}（{video.provider}）。"
             "请按该模型的时长限制调整段落时长与提示词写法。"
         )
+        if video.provider == "zhipu":
+            instruction += (
+                "每个 video_prompt 最多 512 个字符，用具体外观和动作保持连续性。"
+                "每个5秒分镜只写一个【镜头1】，对应一行以0-5秒开头的video_prompt。"
+                "下一镜时间从0重新开始，不得使用整集累计时间。"
+            )
 
     return await _stream_agent(
         episode_id=payload.episode_id,
@@ -218,5 +270,7 @@ async def break_storyboards(
         content_lang=payload.content_lang,
         agent_type="storyboard_breaker",
         tools_def=STORYBOARD_TOOLS,
+        video_provider=video.provider if video else "",
+        target_duration=payload.target_duration,
         user_instruction=instruction,
     )

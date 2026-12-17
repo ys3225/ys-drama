@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -33,7 +34,22 @@ class Settings(BaseSettings):
     STORAGE_PATH: str = "../data/static"
     WORKSPACE_PATH: str = "workspace"
 
-    # 安全
+    # 单工作室部署。开发模式仅限本机，Compose 强制生产模式。
+    APP_ENV: Literal["development", "production"] = "development"
+    STUDIO_PASSWORD: str = ""
+    PROVIDER_HOSTS: str = "ark.cn-beijing.volces.com"
+
+    def validate_deployment(self) -> None:
+        """生产环境禁止沿用示例凭据和关闭队列。"""
+        if self.APP_ENV != "production" and not self.STUDIO_PASSWORD:
+            return
+        if len(self.SECRET_KEY.strip()) < 32 or self.SECRET_KEY == "change-me-to-a-real-fernet-key":
+            raise RuntimeError("请在 backend/.env 设置独立随机 SECRET_KEY（至少 32 字符）")
+        if len(self.STUDIO_PASSWORD.strip()) < 16 or self.STUDIO_PASSWORD == self.SECRET_KEY:
+            raise RuntimeError("请设置独立的 STUDIO_PASSWORD（至少 16 字符）")
+        if self.APP_ENV == "production" and not self.TASK_QUEUE_ENABLED:
+            raise RuntimeError("生产环境需启用 TASK_QUEUE_ENABLED")
+
     SECRET_KEY: str = "change-me-to-a-real-fernet-key"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
@@ -44,6 +60,7 @@ class Settings(BaseSettings):
     # 生成任务（阶段 4）
     TASK_QUEUE_ENABLED: bool = True
     """关掉后不启动后台 worker，仅保留接口（测试/纯接口调试时用）。"""
+    TASK_QUEUE_MAX_ACTIVE: int = 200
     IMAGE_CONCURRENCY: int = 2
     """单通道（type+provider+config）图片并发上限。"""
     VIDEO_CONCURRENCY: int = 1
@@ -98,6 +115,59 @@ class Settings(BaseSettings):
     Windows 本机默认微软雅黑；Linux 容器里通常只有 Noto CJK，必须改成
     "Noto Sans CJK SC"，否则 libass 找不到字形、成片字幕会变方框。
     """
+    VOICEOVER_VOICE: str = "zh-CN-YunjianNeural"
+    """未提供专属音色的角色所用默认音色（云健：浑厚有力的成年男声）。"""
+    VOICEOVER_NARRATION_VOICE: str = "zh-CN-XiaoxiaoNeural"
+    """旁白配音音色（晓晓：温润女声）。"""
+    VOICEOVER_SPEAKERS: dict[str, str] = {
+        "孙悟空": "zh-CN-YunjianNeural",
+        "二郎神": "zh-CN-YunyangNeural",
+        "太上老君": "zh-CN-YunxiNeural",
+        "哪吒": "zh-CN-XiaoyiNeural",
+        "巨灵神": "zh-CN-YunjianNeural",
+        "老程": "zh-CN-YunyangNeural",  # 沉稳可靠，贴合内敛老厨师
+        "小周": "zh-CN-YunxiNeural",   # 活泼阳光青年
+        "方评": "zh-CN-YunjianNeural",  # 激情咄咄逼人，贴合挑剔评论家
+        "女孩": "zh-CN-XiaoyiNeural",  # 童声
+    }
+    """按剧本角色名指定 edge-tts 音色，让主要人物各有辨识度。
+
+    云健=浑厚霸气、云扬=沉稳威严、云希=清亮少年；未配置的角色用默认音色。
+    """
+    VOICEOVER_RATE: str = "+14%"
+    """配音语速；合成后时间轴按真实音频长度重排，语速只影响听感。
+
+    中文 edge-tts 默认（+0%）偏慢、像新闻播报，短剧对白需要接近日常
+    对话节奏，故整体提速；各角色再按性格二次偏移。
+    """
+    VOICEOVER_PROSODY: dict[str, dict[str, str]] = {
+        "孙悟空": {"rate": "+16%", "pitch": "+14Hz"},
+        "二郎神": {"rate": "+4%", "pitch": "-14Hz"},
+        "太上老君": {"rate": "-12%", "pitch": "-24Hz"},
+        "哪吒": {"rate": "+18%", "pitch": "+10Hz"},
+        "巨灵神": {"rate": "+0%", "pitch": "-28Hz"},
+        "老程": {"rate": "+4%", "pitch": "-16Hz", "volume": "+2%"},
+        "小周": {"rate": "+20%", "pitch": "+8Hz", "volume": "+6%"},
+        "方评": {"rate": "+10%", "pitch": "+2Hz", "volume": "+5%"},
+        "女孩": {"rate": "+12%", "pitch": "+16Hz", "volume": "+4%"},
+        "旁白": {"rate": "+6%", "pitch": "-4Hz", "volume": "+0%"},
+    }
+    """按角色定制韵律（语速/音高/音量），消除所有台词一个调的机械感。
+
+    音高用 Hz 偏移；值域参考 edge-tts：rate ±100%、pitch ±400Hz、volume ±100%。
+    未配置的角色回退到 VOICEOVER_RATE 与中性音高/音量。
+    """
+    VOICEOVER_EMOTION: bool = True
+    """是否按标点做轻度情感起伏（感叹句提气、疑问句上扬）。"""
+    VOICEOVER_BED_VOLUME: float = 0.06
+    """有配音时环境音效的音量比例。
+
+    智谱 cogvideox-flash 的 with_audio 会生成不可控的幻觉音效（偶发杂音、
+    非台词人声），原 0.28 会明显盖过配音。压到 0.06 只保留极轻的厨房底噪，
+    让配音成为主体；如需彻底静音改为 0 即可。
+    """
+    VOICEOVER_GAIN: float = 1.9
+    """配音混音增益（配合低 bed 音量，提升人声清晰度）。"""
 
     @property
     def backend_root(self) -> Path:

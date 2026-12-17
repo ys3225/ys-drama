@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "test": "node --test tests/*.test.mjs",
     "dev": "vite --port 3013",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview --port 3013"

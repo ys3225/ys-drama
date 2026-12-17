@@ -10,6 +10,13 @@ export interface Drama {
   total_episodes: number | null
   status: string | null
   thumbnail: string | null
+  cover?: string | null
+  activity?: string
+  episode_id?: number | null
+  episode_number?: number | null
+  shots?: number | null
+  ready?: number | null
+  seconds?: number | null
   created_at: string
   updated_at: string
 }
@@ -18,12 +25,13 @@ export interface DramaCreate {
   title: string
   description?: string
   genre?: string
+  aspect_ratio?: string
   total_episodes?: number
 }
 
 export interface DramaUpdate extends Partial<DramaCreate> {
+  thumbnail?: string | null
   status?: string
-  thumbnail?: string
 }
 
 export interface PageData<T> {
@@ -33,8 +41,8 @@ export interface PageData<T> {
   page_size: number
 }
 
-export const listDramas = (page = 1, pageSize = 20) =>
-  request.get<unknown, PageData<Drama>>('/dramas', { params: { page, page_size: pageSize } })
+export const listDramas = (page = 1, pageSize = 20, q = '', sort = 'recent') =>
+  request.get<unknown, PageData<Drama>>('/dramas', { params: { page, page_size: pageSize, q, sort } })
 
 export const getDrama = (id: number) => request.get<unknown, Drama>(`/dramas/${id}`)
 

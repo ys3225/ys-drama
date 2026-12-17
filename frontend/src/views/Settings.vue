@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  ElAlert, ElButton, ElCard, ElDialog, ElForm, ElFormItem, ElInput, ElMessage, ElMessageBox,
+  ElOption, ElRadioButton, ElRadioGroup, ElSelect, ElSwitch, ElTable, ElTableColumn,
+  ElTabPane, ElTabs, ElTag,
+} from 'element-plus'
 import { useI18n } from '@/composables/useI18n'
 import { useSettingsStore } from '@/stores/settings'
-import type { AgentBinding, AIServiceConfig, AIServiceConfigInput } from '@/api/settings'
+import type { AgentBinding, AIServiceConfigInput } from '@/api/settings'
 
 const { t, locale, setLocale } = useI18n()
 const settings = useSettingsStore()
@@ -13,20 +17,41 @@ const configDialog = ref(false)
 const editingId = ref<number | null>(null)
 // 视频模型的厂商参数走这个 JSON 透传到适配器（resolution / ratio / duration 等，各模型支持的档位不同）
 const extraParamsPlaceholder = '{"resolution": "480p", "ratio": "16:9", "duration": 4}'
+// 各厂商默认 OpenAI 兼容端点；切换厂商时预填，仍可在输入框手动改
+const PROVIDER_BASE_URL: Record<string, string> = {
+  ark: 'https://ark.cn-beijing.volces.com/api/v3',
+  zhipu: 'https://open.bigmodel.cn/api/paas/v4',
+  mock: 'https://mock.invalid',
+}
+
 const configForm = reactive<AIServiceConfigInput>({
   service_type: 'text',
   provider: 'ark',
   name: '',
-  base_url: 'https://ark.cn-beijing.volces.com/api/v3',
+  base_url: PROVIDER_BASE_URL.ark,
   api_key: '',
   model: '',
 })
+
+const isMock = computed(() => configForm.service_type !== 'text' && configForm.provider === 'mock')
+
+function changeProvider(provider: string) {
+  configForm.api_key = ''
+  configForm.model = provider === 'mock' ? 'mock-' + configForm.service_type : ''
+  configForm.base_url = PROVIDER_BASE_URL[provider] ?? PROVIDER_BASE_URL.ark
+}
+
+function changeType(value: string) {
+  configForm.provider = value === 'video' ? 'mock' : 'ark'
+  changeProvider(configForm.provider)
+}
 
 onMounted(() => {
   void settings.loadAll()
 })
 
-function onLocaleChange(value: 'zh' | 'en'): void {
+function onLocaleChange(value: unknown): void {
+  if (value !== 'zh' && value !== 'en') return
   setLocale(value)
   settings.setLocale(value)
 }
@@ -37,7 +62,7 @@ function openCreate(): void {
     service_type: 'text',
     provider: 'ark',
     name: '',
-    base_url: 'https://ark.cn-beijing.volces.com/api/v3',
+    base_url: PROVIDER_BASE_URL.ark,
     api_key: '',
     model: '',
     // 新建即设为默认：否则同类型的旧配置会继续被选中，用户以为新配置没生效
@@ -48,7 +73,9 @@ function openCreate(): void {
   configDialog.value = true
 }
 
-function openEdit(row: AIServiceConfig): void {
+function openEdit(id: number): void {
+  const row = settings.configs.find(config => config.id === id)
+  if (!row) return
   editingId.value = row.id
   Object.assign(configForm, {
     service_type: row.service_type,
@@ -64,13 +91,31 @@ function openEdit(row: AIServiceConfig): void {
   configDialog.value = true
 }
 
-async function submitConfig(): Promise<void> {
+const savingConfig = ref(false)
+async function submitConfig() {
+  if (savingConfig.value) return
+  savingConfig.value = true
+  try {
+    await saveConfig()
+  } catch {
+    // Keep input available when the API reports a failure.
+  } finally {
+    savingConfig.value = false
+  }
+}
+async function saveConfig(): Promise<void> {
   const payload: AIServiceConfigInput = { ...configForm }
   if (!payload.api_key) {
     delete payload.api_key
   }
-  if (!payload.settings) {
-    delete payload.settings
+  if (payload.settings) {
+    try {
+      const extra = JSON.parse(payload.settings)
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new Error()
+    } catch {
+      ElMessage.warning(t('settings.badJson'))
+      return
+    }
   }
   if (editingId.value === null) {
     await settings.addConfig(payload)
@@ -106,6 +151,7 @@ async function saveBinding(row: AgentBinding): Promise<void> {
         <h1>{{ t('settings.title') }}</h1>
         <p class="page-subtitle">{{ t('settings.subtitle') }}</p>
       </div>
+      <el-button @click="$router.push('/')">{{ t('nav.home') }}</el-button>
     </header>
 
     <el-card shadow="never">
@@ -128,6 +174,7 @@ async function saveBinding(row: AgentBinding): Promise<void> {
           <el-table :data="settings.configs" size="small" border>
             <el-table-column prop="service_type" :label="t('settings.type')" width="90" />
             <el-table-column prop="name" :label="t('settings.name')" min-width="140" />
+            <el-table-column prop="provider" :label="t('settings.provider')" width="120" />
             <el-table-column prop="model" :label="t('settings.model')" min-width="160" />
             <el-table-column prop="base_url" label="Base URL" min-width="220" show-overflow-tooltip />
             <el-table-column label="API Key" width="110">
@@ -144,7 +191,7 @@ async function saveBinding(row: AgentBinding): Promise<void> {
             </el-table-column>
             <el-table-column :label="t('settings.operation')" width="140" fixed="right">
               <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+                <el-button link type="primary" size="small" @click="openEdit(row.id)">{{ t('common.edit') }}</el-button>
                 <el-button link type="danger" size="small" @click="removeConfig(row.id)">{{ t('common.delete') }}</el-button>
               </template>
             </el-table-column>
@@ -194,7 +241,7 @@ async function saveBinding(row: AgentBinding): Promise<void> {
     >
       <el-form label-position="left" label-width="100px">
         <el-form-item :label="t('settings.type')">
-          <el-select v-model="configForm.service_type">
+          <el-select v-model="configForm.service_type" :disabled="editingId !== null" @change="changeType">
             <el-option :label="t('settings.serviceText')" value="text" />
             <el-option :label="t('settings.serviceImage')" value="image" />
             <el-option :label="t('settings.serviceVideo')" value="video" />
@@ -204,15 +251,21 @@ async function saveBinding(row: AgentBinding): Promise<void> {
           <el-input v-model="configForm.name" :placeholder="t('settings.namePlaceholder')" />
         </el-form-item>
         <el-form-item :label="t('settings.provider')">
-          <el-input v-model="configForm.provider" />
+          <el-input v-if="configForm.service_type === 'text'" v-model="configForm.provider" />
+          <el-select v-else v-model="configForm.provider" @change="changeProvider">
+            <el-option value="mock" :label="t('settings.mock')" />
+            <el-option value="ark" label="Ark" />
+            <el-option value="zhipu" label="智谱 BigModel" />
+          </el-select>
         </el-form-item>
-        <el-form-item label="Base URL">
+        <el-alert v-if="isMock" :title="t('settings.mockHint')" :closable="false" type="info" />
+        <el-form-item v-else label="Base URL">
           <el-input v-model="configForm.base_url" />
         </el-form-item>
         <el-form-item :label="t('settings.model')">
           <el-input v-model="configForm.model" :placeholder="t('settings.modelPlaceholder')" />
         </el-form-item>
-        <el-form-item label="API Key">
+        <el-form-item v-if="!isMock" label="API Key">
           <el-input
             v-model="configForm.api_key"
             type="password"
@@ -241,8 +294,9 @@ async function saveBinding(row: AgentBinding): Promise<void> {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="configDialog = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" @click="submitConfig">{{ t('common.save') }}</el-button>
+        <span v-if="editingId !== null" class="muted">{{ t('ui.config') }}</span>
+        <el-button :disabled="savingConfig" @click="configDialog = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="savingConfig" @click="submitConfig">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
   </div>

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { breakStoryboards, extractAssets, rewriteScript } from '@/api/agent'
+import { breakStoryboards, extractAssets, rewriteScript, type AgentStreamCallbacks } from '@/api/agent'
 import { i18n } from '@/locales'
 
 export const useAgentStore = defineStore('agent', () => {
@@ -8,6 +8,8 @@ export const useAgentStore = defineStore('agent', () => {
   const streamText = ref('')
   const statusLog = ref<string[]>([])
   const error = ref('')
+  const activeEpisodeId = ref<number | null>(null)
+  const stage = ref<'script' | 'assets' | 'storyboard' | null>(null)
   let controller: AbortController | null = null
 
   function reset(): void {
@@ -28,66 +30,66 @@ export const useAgentStore = defineStore('agent', () => {
     }
   }
 
-  async function runRewrite(episodeId: number, content?: string): Promise<string> {
+  async function run(
+    episodeId: number,
+    action: NonNullable<typeof stage.value>,
+    request: (callbacks: AgentStreamCallbacks) => Promise<void>,
+  ): Promise<boolean> {
+    controller?.abort()
+    const current = new AbortController()
+    controller = current
     reset()
+    activeEpisodeId.value = episodeId
+    stage.value = action
     running.value = true
-    controller = new AbortController()
     try {
-      await rewriteScript(episodeId, { onEvent: handleEvent, signal: controller.signal }, content)
-      return streamText.value
+      await request({
+        signal: current.signal,
+        onEvent(event, data) {
+          if (controller === current && !current.signal.aborted) handleEvent(event, data)
+        },
+      })
+      return controller === current && !current.signal.aborted && !error.value
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') {
-        error.value = (e as Error).message
+      if (controller === current && !current.signal.aborted) {
+        error.value = e instanceof Error ? e.message : i18n.global.t('common.failed')
       }
-      return streamText.value
+      return false
     } finally {
-      running.value = false
-      controller = null
+      if (controller === current) {
+        running.value = false
+        controller = null
+      }
     }
   }
 
-  async function runExtract(episodeId: number): Promise<void> {
-    reset()
-    running.value = true
-    controller = new AbortController()
-    try {
-      await extractAssets(episodeId, { onEvent: handleEvent, signal: controller.signal })
-    } catch (e) {
-      if ((e as Error).name !== 'AbortError') {
-        error.value = (e as Error).message
-      }
-    } finally {
-      running.value = false
-      controller = null
-    }
+  function runRewrite(episodeId: number, content?: string): Promise<boolean> {
+    return run(episodeId, 'script', (callbacks) => rewriteScript(episodeId, callbacks, content))
   }
 
-  async function runBreakStoryboards(episodeId: number, videoConfigId?: number): Promise<void> {
-    reset()
-    running.value = true
-    controller = new AbortController()
-    try {
-      await breakStoryboards(
-        episodeId,
-        { onEvent: handleEvent, signal: controller.signal },
-        videoConfigId,
-      )
-    } catch (e) {
-      if ((e as Error).name !== 'AbortError') {
-        error.value = (e as Error).message
-      }
-    } finally {
-      running.value = false
-      controller = null
-    }
+  function runExtract(episodeId: number): Promise<boolean> {
+    return run(episodeId, 'assets', (callbacks) => extractAssets(episodeId, callbacks))
+  }
+
+  function runBreakStoryboards(episodeId: number, videoConfigId?: number, targetDuration?: number): Promise<boolean> {
+    return run(episodeId, 'storyboard', (callbacks) =>
+      breakStoryboards(episodeId, callbacks, videoConfigId, targetDuration),
+    )
   }
 
   function cancel(): void {
     controller?.abort()
+    controller = null
+    running.value = false
+    activeEpisodeId.value = null
+    stage.value = null
+    reset()
   }
 
   return {
     running,
+    activeEpisodeId,
+    stage,
     streamText,
     statusLog,
     error,

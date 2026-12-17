@@ -10,8 +10,9 @@ ENV PYTHONUNBUFFERED=1 \
 # ffmpeg：合成/转码/字幕烧录必需（含 libass）
 # fonts-noto-cjk：容器里没有中文字体，libass 会渲染成方框
 # curl：compose 的 healthcheck 用
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=3 update \
+    && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
         ffmpeg \
         fonts-noto-cjk \
         curl \
@@ -24,7 +25,8 @@ WORKDIR /app
 
 # 先只拷依赖声明：改代码不会让依赖层失效
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    UV_CONCURRENT_DOWNLOADS=4 UV_HTTP_TIMEOUT=240 uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
 COPY workspace ./workspace
@@ -33,7 +35,7 @@ ENV PYTHONPATH=/app/src \
     PATH=/app/.venv/bin:$PATH \
     SQLITE_PATH=/data/ai-drama.sqlite3 \
     STORAGE_PATH=/data/static \
-    SUBTITLE_FONT=Noto Sans CJK SC
+    SUBTITLE_FONT="Noto Sans CJK SC"
 
 # 数据目录：SQLite 与生成素材都在这里，必须挂卷，否则重建即丢
 VOLUME ["/data"]

@@ -1,49 +1,77 @@
-:root {
-  --color-primary: #2563eb;
-  --color-bg: #f5f7fa;
-  --color-surface: #ffffff;
-  --color-border: #e5e7eb;
-  --color-text: #1f2937;
-  --color-muted: #6b7280;
+html.dark {
+  color-scheme: dark;
+  --color-primary: #ffbc58;
+  --color-bg: #101114;
+  --color-surface: #191b20;
+  --color-border: #30333b;
+  --color-muted: #a9afbc;
+  --color-text: #f4f5f7;
+  --el-color-primary: var(--color-primary);
+  --el-color-primary-light-3: #ffcc80;
+  --el-color-primary-light-5: #e9ae58;
+  --el-color-primary-light-7: #78572c;
+  --el-color-primary-light-8: #544029;
+  --el-color-primary-light-9: #352a1f;
+  --el-color-primary-dark-2: #eaa542;
+  --el-color-success: #65d6b0;
+  --el-bg-color-page: var(--color-bg);
+  --el-bg-color: var(--color-surface);
+  --el-bg-color-overlay: #202227;
+  --el-fill-color-blank: #15161b;
+  --el-fill-color-light: #262930;
+  --el-fill-color-lighter: #202229;
+  --el-border-color: #3b3e48;
+  --el-border-color-light: var(--color-border);
+  --el-border-color-lighter: var(--color-border);
+  --el-text-color-primary: var(--color-text);
+  --el-text-color-regular: #dadee7;
+  --el-text-color-secondary: var(--color-muted);
+  --el-border-radius-base: 7px;
 }
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  margin: 0;
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-}
-
-.page {
-  max-width: 1100px;
-  margin: 0 auto;
-  padding: 24px;
-}
-
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 8px;
-}
-
-.page-header h1 {
-  margin: 0;
-  font-size: 24px;
-}
-
-.page-subtitle {
-  color: var(--color-muted);
-  margin: 0 0 24px;
-}
-
-.card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 16px;
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--color-text); background: var(--color-bg); font: 14px/1.55 'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif; }
+a { text-decoration: none; color: var(--color-primary); }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; color: inherit; }
+button:disabled { cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.el-button + .el-button { margin-left: 0; }
+.el-button { min-height: 36px; }
+.el-button--primary:not(.is-text,.is-link,.is-plain,.is-disabled),
+.el-button--success:not(.is-text,.is-link,.is-plain,.is-disabled),
+.el-radio-button.is-active .el-radio-button__inner { color: #231806; font-weight: 600; }
+.el-button--success:not(.is-text,.is-link,.is-plain) { --el-button-bg-color: #65d6b0; }
+.el-dialog, .el-message-box, .el-message { max-width: calc(100vw - 32px); }
+.el-dialog { --el-dialog-margin-top: 7vh; --el-dialog-padding-primary: 22px; border-radius: 14px; }
+.el-dialog__footer { display: flex; justify-content: end; flex-wrap: wrap; gap: 10px; }
+.el-card { --el-card-border-radius: 12px; }
+.el-alert { overflow-wrap: anywhere; }
+.el-select { max-width: 100%; }
+.el-loading-mask { --el-mask-color: rgb(16 17 20 / 65%); }
+.brand-mark { color: var(--color-primary); flex: none; }
+.shell-nav { height: 70px; padding: 0 5%; display: flex; align-items: center; gap: 27px; border-bottom: 1px solid var(--color-border); background: #16171b; }
+.shell-nav a { display: flex; align-items: center; gap: 9px; color: #d1d4df; height: 100%; white-space: nowrap; }
+.shell-nav a.router-link-exact-active:not(.wordmark), .shell-nav a.here { color: var(--color-primary); box-shadow: inset 0 -3px; }
+.shell-nav .wordmark { font-size: 19px; font-weight: 700; letter-spacing: 1px; margin-right: 24px; }
+.shell-nav a:not(.wordmark) svg { width: 18px; }
+.shell-nav .settings-link { margin-left: auto; }
+.page { max-width: 1300px; margin: auto; padding: 34px 26px; }
+.page-header, .line { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.page-header { justify-content: space-between; margin-bottom: 20px; }
+.page-header h1 { margin: 0; font-size: 26px; overflow-wrap: anywhere; }
+.page-subtitle { margin: 6px 0; color: var(--color-muted); }
+.spacer { flex: 1; }
+.muted { color: var(--color-muted); }
+.failure { color: #ffaca9; background: #392426; padding: 15px; border-radius: 10px; margin: 12px 0; }
+.pill { display: inline-block; border-radius: 6px; font-size: 13px; color: #d8dbe2; background: #2a2d34; padding: 2px 8px; }
+@media(max-width:760px) {
+  .page { padding: 18px 14px; }
+  .shell-nav { padding: 0 14px; gap: 14px; height: 56px; font-size: 13px; }
+  .shell-nav .wordmark { font-size: 0; gap: 0; margin: 0; }
+  .shell-nav a:not(.wordmark) svg { display: none; }
+  .page-header h1 { font-size: 21px; }
+  .el-button:not(.is-link),.el-input__wrapper,.el-select__wrapper { min-height: 42px; }
+  .el-form-item__content { min-width: 0; }
+  .el-card { --el-card-padding: 12px; }
+  .el-dialog { --el-dialog-padding-primary: 15px; }
 }

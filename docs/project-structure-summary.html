@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-drama · 项目结构摘要</title>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --ink: #0f172a;
+    --ink2: #334155;
+    --muted: #64748b;
+    --line: #e3e8ef;
+    --line2: #eef2f7;
+    --bg: #f5f7fa;
+    --card: #ffffff;
+    --brand: #16324f;
+    --accent: #2563eb;
+    --accent-soft: #eef3fe;
+    --ok: #047857;
+    --ok-soft: #ecfdf5;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+  }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page {
+    max-width: 1180px;
+    margin: 24px auto;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 26px 32px 20px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, .05);
+  }
+
+  /* ---------- header ---------- */
+  header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+    padding-bottom: 14px;
+    border-bottom: 2px solid var(--brand);
+  }
+  .title { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .title h1 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -.3px;
+    color: var(--brand);
+  }
+  .title .tag {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid #d9e5fd;
+    padding: 1px 7px;
+    border-radius: 4px;
+    letter-spacing: .3px;
+  }
+  .sub {
+    margin: 5px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+    letter-spacing: .2px;
+  }
+  .sub b { color: var(--ink2); font-weight: 500; }
+  .meta {
+    text-align: right;
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.7;
+    flex-shrink: 0;
+  }
+  .meta strong { display: block; color: var(--ink2); font-weight: 500; font-size: 12px; }
+
+  /* ---------- pipeline ---------- */
+  .pipeline {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 0;
+    margin: 14px 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #fbfcfe;
+  }
+  .step {
+    position: relative;
+    padding: 9px 10px 9px 14px;
+    border-left: 1px solid var(--line2);
+  }
+  .step:first-child { border-left: none; }
+  .step .no {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent);
+    letter-spacing: .5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .step .nm { font-size: 12.5px; font-weight: 500; color: var(--ink); margin-top: 1px; }
+  .step .ty { font-size: 10.5px; color: var(--muted); margin-top: 2px; letter-spacing: .2px; }
+  .step::after {
+    content: "";
+    position: absolute;
+    right: -1px; top: 50%;
+    width: 5px; height: 5px;
+    border-right: 1px solid #cbd5e1;
+    border-bottom: 1px solid #cbd5e1;
+    transform: translateY(-50%) rotate(-45deg);
+    background: #fbfcfe;
+    z-index: 2;
+  }
+  .step:last-child::after { display: none; }
+
+  /* ---------- grid ---------- */
+  .grid {
+    display: grid;
+    grid-template-columns: 1.18fr 1fr;
+    grid-template-rows: auto auto;
+    gap: 12px;
+  }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    padding: 12px 14px 10px;
+  }
+  .card-h {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line2);
+  }
+  .card-h h2 {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--brand);
+    letter-spacing: .3px;
+  }
+  .card-h .hint { font-size: 10.5px; color: var(--muted); letter-spacing: .2px; }
+
+  /* ---------- architecture ---------- */
+  .arch { grid-row: 1 / 3; }
+  .layers { display: flex; flex-direction: column; }
+  .layer {
+    display: grid;
+    grid-template-columns: 96px 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 0;
+    border-bottom: 1px dashed var(--line2);
+  }
+  .layer:last-child { border-bottom: none; padding-bottom: 2px; }
+  .layer-tag {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .layer-tag .num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px; height: 16px;
+    border-radius: 4px;
+    background: var(--brand);
+    color: #fff;
+    font-size: 9.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .layer-body {
+    font-size: 12px;
+    color: var(--ink2);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .chip {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: #f4f6f9;
+    border: 1px solid #e6ebf2;
+    font-size: 11px;
+    color: var(--ink2);
+    white-space: nowrap;
+  }
+  .chip.on { background: var(--accent-soft); border-color: #d9e5fd; color: #1d4ed8; }
+  .sep { color: #cbd5e1; font-size: 11px; }
+
+  /* ---------- stack table ---------- */
+  .kv { display: flex; flex-direction: column; gap: 0; }
+  .kv-row {
+    display: grid;
+    grid-template-columns: 58px 1fr;
+    gap: 8px;
+    align-items: baseline;
+    padding: 4.5px 0;
+    border-bottom: 1px dashed var(--line2);
+    font-size: 11.5px;
+  }
+  .kv-row:last-child { border-bottom: none; }
+  .kv-row dt { color: var(--muted); font-weight: 500; }
+  .kv-row dd { margin: 0; color: var(--ink2); }
+
+  /* ---------- risk list ---------- */
+  ul.list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+  ul.list li {
+    position: relative;
+    padding-left: 12px;
+    font-size: 11.5px;
+    color: var(--ink2);
+    line-height: 1.5;
+  }
+  ul.list li::before {
+    content: "";
+    position: absolute;
+    left: 2px; top: 7px;
+    width: 4px; height: 4px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+  ul.list li b { font-weight: 500; color: var(--ink); }
+
+  /* ---------- status ---------- */
+  .status {
+    margin-top: 12px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: #fbfcfe;
+  }
+  .st {
+    padding-left: 9px;
+    border-left: 3px solid var(--line);
+  }
+  .st.done { border-left-color: var(--ok); }
+  .st.live { border-left-color: var(--ok); }
+  .st.block { border-left-color: var(--warn); }
+  .st.todo { border-left-color: #94a3b8; }
+  .st .k {
+    font-size: 10.5px;
+    color: var(--muted);
+    letter-spacing: .3px;
+  }
+  .st .v {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink);
+    margin-top: 2px;
+  }
+  .st .v .en { font-size: 10.5px; color: var(--muted); font-weight: 400; }
+
+  /* ---------- footer ---------- */
+  footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line2);
+    font-size: 10px;
+    color: #94a3b8;
+    letter-spacing: .2px;
+  }
+
+  @media print {
+    body { background: #fff; }
+    .page {
+      max-width: none;
+      margin: 0;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      padding: 0;
+    }
+    @page { size: A4 landscape; margin: 9mm; }
+  }
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+    .arch { grid-row: auto; }
+    .pipeline { grid-template-columns: repeat(3, 1fr); }
+    .step:nth-child(3)::after { display: none; }
+    .status { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<main class="page">
+
+  <header>
+    <div>
+      <div class="title">
+        <h1>ai-drama · AI 短剧生成平台</h1>
+        <span class="tag">项目结构摘要</span>
+      </div>
+      <p class="sub">小说 → 剧本 → 资产 → 分镜 → 生视频 → 成片　|　<b>Python 3.11 + FastAPI</b> / <b>Vue 3 + Vite</b>　|　单机全栈部署</p>
+    </div>
+    <div class="meta">
+      <strong>2026-12-12</strong>
+      阶段 0–6 已完成<br>
+      单仓库 · 前后端分离
+    </div>
+  </header>
+
+  <section class="pipeline" aria-label="生产流水线">
+    <div class="step"><div class="no">01</div><div class="nm">剧本改写</div><div class="ty">Agent · 流式</div></div>
+    <div class="step"><div class="no">02</div><div class="nm">资产提取</div><div class="ty">Agent · 去重落库</div></div>
+    <div class="step"><div class="no">03</div><div class="nm">提示词生成</div><div class="ty">4 类技能</div></div>
+    <div class="step"><div class="no">04</div><div class="nm">生图</div><div class="ty">适配器 · 文/图生图</div></div>
+    <div class="step"><div class="no">05</div><div class="nm">分镜拆解</div><div class="ty">Agent · 镜头表</div></div>
+    <div class="step"><div class="no">06</div><div class="nm">生视频 · 成片</div><div class="ty">适配器 + FFmpeg</div></div>
+  </section>
+
+  <div class="grid">
+
+    <section class="card arch">
+      <div class="card-h">
+        <h2>后端分层 · api → services → repositories → models</h2>
+        <span class="hint">依赖单向向下</span>
+      </div>
+      <div class="layers">
+        <div class="layer">
+          <div class="layer-tag"><span class="num">1</span>API 网关</div>
+          <div class="layer-body">
+            <span class="chip on">9 个路由模块</span><span class="sep">·</span>
+            <span>REST + SSE 流式</span><span class="sep">·</span>
+            <span>Pydantic v2 校验</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-tag"><span class="num">2</span>业务服务</div>
+          <div class="layer-body">
+            <span class="chip">8 个服务</span><span class="sep">·</span>
+            <span>任务队列 / 断点恢复</span><span class="sep">·</span>
+            <span>FFmpeg 合成</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-tag"><span class="num">3</span>Agent 编排</div>
+          <div class="layer-body">
+            <span class="chip">LangGraph</span><span class="sep">·</span>
+            <span>load_prompt → run_tools</span><span class="sep">·</span>
+            <span>工具注册表</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-tag"><span class="num">4</span>厂商适配</div>
+          <div class="layer-body">
+            <span class="chip">适配器 + 注册表</span><span class="sep">·</span>
+            <span>ark_media（真实）</span><span class="sep">·</span>
+            <span>mock_media（开发）</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-tag"><span class="num">5</span>数据访问</div>
+          <div class="layer-body">
+            <span class="chip">5 个仓储</span><span class="sep">·</span>
+            <span>21 张表</span><span class="sep">·</span>
+            <span>统一软删除过滤</span>
+          </div>
+        </div>
+        <div class="layer">
+          <div class="layer-tag"><span class="num">6</span>内容资产</div>
+          <div class="layer-body">
+            <span class="chip">workspace/</span><span class="sep">·</span>
+            <span>4 份 prompt + 7 个 SKILL</span><span class="sep">·</span>
+            <span>工具名由测试强校验</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-h">
+        <h2>技术栈</h2>
+        <span class="hint">锁版本 · 可复现</span>
+      </div>
+      <div class="kv">
+        <div class="kv-row"><dt>后端</dt><dd>FastAPI · LangGraph · SQLAlchemy 2.0 · uv</dd></div>
+        <div class="kv-row"><dt>前端</dt><dd>Vue 3 · Vite · Pinia · Element Plus</dd></div>
+        <div class="kv-row"><dt>存储</dt><dd>SQLite（WAL）+ 本地文件存储</dd></div>
+        <div class="kv-row"><dt>媒体</dt><dd>FFmpeg / libass 字幕烧录</dd></div>
+        <div class="kv-row"><dt>质量</dt><dd>Ruff（ANN 强制类型注解）· pytest</dd></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-h">
+        <h2>约束与风险</h2>
+        <span class="hint">当前形态的边界</span>
+      </div>
+      <ul class="list">
+        <li><b>单 worker、单副本</b>：队列为进程内 asyncio.Queue，不可横向扩展</li>
+        <li><b>无鉴权路由</b>：CORS 全开，仅适合内网 / 单机使用</li>
+        <li><b>前端零测试</b>：5 个面板交互靠人工验证，最易回归</li>
+        <li><b>真实生视频阻塞</b>：账号模型未开通，代码与契约已就绪</li>
+      </ul>
+    </section>
+
+  </div>
+
+  <section class="status" aria-label="项目现状">
+    <div class="st done"><div class="k">交付进度</div><div class="v">阶段 0–6 全部完成</div></div>
+    <div class="st live"><div class="k">已接入</div><div class="v">真实文生图 <span class="en">seedream-4.0</span></div></div>
+    <div class="st block"><div class="k">当前阻塞</div><div class="v">生视频模型未开通</div></div>
+    <div class="st todo"><div class="k">待补增强</div><div class="v">配音 · BGM · 转场</div></div>
+  </section>
+
+  <footer>
+    <span>结论：骨架完整、抽象留位充分（适配器 / 提示词 / 队列），瓶颈在外部账号而非代码结构</span>
+    <span>来源：README.md · PLAN.md · 源码扫描</span>
+  </footer>
+
+</main>
+</body>
+</html>

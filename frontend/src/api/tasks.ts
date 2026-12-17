@@ -17,6 +17,7 @@ export interface TaskItem {
   styling_id: number | null
   result_url: string | null
   local_path: string | null
+  retry_requires_confirmation?: boolean
   error_code: string | null
   error_msg: string | null
   created_at: string
@@ -41,12 +42,14 @@ export interface TaskMeta {
 export interface CreateImagePayload {
   prompt: string
   config_id?: number
+  config_updated_at?: string
   character_id?: number
   styling_id?: number
   scene_id?: number
   prop_id?: number
   storyboard_id?: number
   size?: string
+  use_bound_references?: boolean
   reference_asset_ids?: number[]
 }
 
@@ -54,7 +57,9 @@ export interface CreateVideoPayload {
   storyboard_id: number
   prompt: string
   config_id?: number
+  config_updated_at?: string
   duration?: number
+  use_storyboard_frame?: boolean
   first_frame_asset_id?: number
   reference_asset_ids?: number[]
   resolution?: string
@@ -67,9 +72,12 @@ export function getTaskMeta(): Promise<TaskMeta> {
 
 export function getTasks(params?: {
   drama_id?: number
+  episode_id?: number
+  include_active?: boolean
   type?: 'image' | 'video'
   status?: string
   limit?: number
+  before_id?: number
 }): Promise<TaskItem[]> {
   return request.get<unknown, TaskItem[]>('/tasks', { params })
 }
@@ -86,6 +94,6 @@ export function createVideoTask(payload: CreateVideoPayload): Promise<TaskCreate
   return request.post<unknown, TaskCreated>('/tasks/videos', payload)
 }
 
-export function retryTask(id: number): Promise<TaskCreated> {
-  return request.post<unknown, TaskCreated>(`/tasks/${id}/retry`)
+export function retryTask(id: number, confirmResubmit = false): Promise<TaskCreated> {
+  return request.post<unknown, TaskCreated>(`/tasks/${id}/retry`, { confirm_resubmit: confirmResubmit })
 }

@@ -13,11 +13,17 @@ from pydantic import Field
 from app.schemas.common import ORMModel
 
 
-class GenerateImageIn(ORMModel):
+class MediaSelection(ORMModel):
+    """工作台传回选中配置的更新时间，防止在旧页面误用已改动的通道。"""
+
+    config_id: int | None = None
+    config_updated_at: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class GenerateImageIn(MediaSelection):
     """生图请求：用其中一个目标 id 定位要回填的实体。"""
 
     prompt: str = Field(min_length=1, max_length=4000)
-    config_id: int | None = None
     character_id: int | None = None
     styling_id: int | None = None
     scene_id: int | None = None
@@ -27,20 +33,27 @@ class GenerateImageIn(ORMModel):
         default=None,
         description="图片尺寸，如 1728x2304、2K；不传则按目标类型取默认（人像竖版/场景横版）",
     )
+    use_bound_references: bool = True
     reference_asset_ids: list[int] = Field(default_factory=list)
 
 
-class GenerateVideoIn(ORMModel):
+class GenerateVideoIn(MediaSelection):
     """生视频请求：以分镜为最小单位（方案约定）。"""
 
     storyboard_id: int
     prompt: str = Field(min_length=1, max_length=3500)
-    config_id: int | None = None
     duration: int = Field(default=5, ge=1, le=60)
     first_frame_asset_id: int | None = None
+    use_storyboard_frame: bool = True
     reference_asset_ids: list[int] = Field(default_factory=list)
     resolution: str | None = None
     ratio: str | None = None
+
+
+class RetryTaskIn(ORMModel):
+    """只有人工核对过的重复付费提交，才允许清除上次的远端任务号。"""
+
+    confirm_resubmit: bool = Field(default=False, strict=True)
 
 
 class TaskOut(ORMModel):
@@ -63,6 +76,7 @@ class TaskOut(ORMModel):
     local_path: str | None = None
     error_code: str | None = None
     error_msg: str | None = None
+    retry_requires_confirmation: bool = False
     created_at: str
     updated_at: str | None = None
     completed_at: str | None = None

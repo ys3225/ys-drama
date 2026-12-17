@@ -23,6 +23,12 @@ const router = createRouter({
       meta: { titleKey: 'router.studio' },
     },
     {
+      path: '/tasks',
+      name: 'tasks',
+      component: () => import('@/components/studio/VideosPanel.vue'),
+      meta: { titleKey: 'ui.tasks' },
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('@/views/Settings.vue'),

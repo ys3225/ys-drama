@@ -124,6 +124,7 @@ class Storyboard(Base, TimestampMixin, SoftDeleteMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     episode_id: Mapped[int] = mapped_column("episode_id", Integer, nullable=False, index=True)
     scene_id: Mapped[int | None] = mapped_column("scene_id", Integer, nullable=True, index=True)
+    script_scene: Mapped[int | None] = mapped_column(Integer, nullable=True)
     storyboard_number: Mapped[int] = mapped_column("storyboard_number", Integer, nullable=False)
     title: Mapped[str | None] = mapped_column(String, nullable=True)
     location: Mapped[str | None] = mapped_column(String, nullable=True)

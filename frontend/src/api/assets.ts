@@ -32,6 +32,10 @@ export interface AssetsResult {
   props: PropAsset[]
 }
 
+export function addProp(episodeId: number, name: string, description: string) {
+  return request.post('/assets/props', { episode_id: episodeId, name, description })
+}
+
 export function getAssets(dramaId: number): Promise<AssetsResult> {
   return request.get<unknown, AssetsResult>('/assets', {
     params: { drama_id: dramaId },

@@ -13,7 +13,7 @@ import json
 import re
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.asset import (
@@ -28,8 +28,12 @@ from app.models.asset import (
     StoryboardCharacter,
     StoryboardProp,
 )
+from app.models.base import utcnow
 from app.models.drama import Episode
 from app.repositories.asset import CharacterRepository, PropRepository, SceneRepository
+from app.services.continuity import script_scenes
+from app.services.script_versions import save_script_version
+from app.services.storyboard_versions import archive_storyboards
 
 _BRACKET_RE = re.compile(r"[（(].*$")
 
@@ -126,7 +130,9 @@ class AgentTools:
                         EpisodeCharacter.episode_id == self.episode_id
                     )
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         items = [
             {
@@ -147,11 +153,11 @@ class AgentTools:
         linked = set(
             (
                 await self.session.execute(
-                    select(EpisodeScene.scene_id).where(
-                        EpisodeScene.episode_id == self.episode_id
-                    )
+                    select(EpisodeScene.scene_id).where(EpisodeScene.episode_id == self.episode_id)
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         items = [
             {
@@ -172,11 +178,11 @@ class AgentTools:
         linked = set(
             (
                 await self.session.execute(
-                    select(EpisodeProp.prop_id).where(
-                        EpisodeProp.episode_id == self.episode_id
-                    )
+                    select(EpisodeProp.prop_id).where(EpisodeProp.episode_id == self.episode_id)
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         items = [
             {
@@ -199,8 +205,7 @@ class AgentTools:
         ep = await self.session.get(Episode, self.episode_id)
         if ep is None:
             return "错误：分集不存在"
-        ep.script_content = content
-        await self.session.flush()
+        await save_script_version(self.session, ep, content)
         return f"剧本已保存，共 {len(content)} 字"
 
     async def save_dedup_characters(self, args: dict[str, Any]) -> str:
@@ -247,6 +252,7 @@ class AgentTools:
                     select(CharacterStyling).where(
                         CharacterStyling.character_id == found.id,
                         CharacterStyling.name == s_name,
+                        CharacterStyling.deleted_at.is_(None),
                     )
                 )
                 if dup is None:
@@ -269,13 +275,11 @@ class AgentTools:
         payload = self._extract_list(args, "scenes")
         repo = SceneRepository(self.session)
         existing = await repo.list(drama_id=self.drama_id, limit=1000)
-        by_key = {
-            (normalize_location(s.location), s.time): s for s in existing
-        }
+        by_key = {(normalize_location(s.location), s.time): s for s in existing}
         created, updated = 0, 0
         for item in payload:
             location = str(item.get("location") or "").strip()
-            time = str(item.get("time") or "").strip()
+            time = str(item.get("time") or "").strip() or "白天"
             if not location:
                 continue
             key = (normalize_location(location), time)
@@ -285,7 +289,7 @@ class AgentTools:
                     drama_id=self.drama_id,
                     episode_id=self.episode_id,
                     location=location,
-                    time=time or "白天",
+                    time=time,
                     prompt=str(item.get("prompt") or ""),
                     lighting=item.get("lighting"),
                 )
@@ -348,17 +352,27 @@ class AgentTools:
             return "错误：该分集还没有剧本，请先完成剧本改写或资产提取"
 
         chars = await CharacterRepository(self.session).list(drama_id=self.drama_id, limit=500)
-        stylings = list(
-            (
-                await self.session.execute(
-                    select(CharacterStyling).where(
-                        CharacterStyling.character_id.in_([c.id for c in chars])
+        # 优先使用本集提取的资产，兼容没有分集关联的手动建档和旧项目。
+        character_ids = set(await self.session.scalars(
+            select(EpisodeCharacter.character_id).where(EpisodeCharacter.episode_id == ep.id)
+        ))
+        chars = [c for c in chars if c.id in character_ids] or chars
+        stylings = (
+            list(
+                (
+                    await self.session.execute(
+                        select(CharacterStyling).where(
+                            CharacterStyling.character_id.in_([c.id for c in chars]),
+                            CharacterStyling.deleted_at.is_(None),
+                        )
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        ) if chars else []
+            if chars
+            else []
+        )
         styling_by_char: dict[int, list[dict[str, Any]]] = {}
         for s in stylings:
             styling_by_char.setdefault(s.character_id, []).append(
@@ -367,11 +381,22 @@ class AgentTools:
 
         scenes = await SceneRepository(self.session).list(drama_id=self.drama_id, limit=500)
         props = await PropRepository(self.session).list(drama_id=self.drama_id, limit=1000)
+        scene_ids = set(await self.session.scalars(
+            select(EpisodeScene.scene_id).where(EpisodeScene.episode_id == ep.id)
+        ))
+        prop_ids = set(await self.session.scalars(
+            select(EpisodeProp.prop_id).where(EpisodeProp.episode_id == ep.id)
+        ))
+        scenes = [s for s in scenes if s.id in scene_ids or s.episode_id == ep.id] or scenes
+        props = [p for p in props if p.id in prop_ids] or props
         existing = list(
             (
                 await self.session.execute(
                     select(Storyboard)
-                    .where(Storyboard.episode_id == self.episode_id)
+                    .where(
+                        Storyboard.episode_id == self.episode_id,
+                        Storyboard.deleted_at.is_(None),
+                    )
                     .order_by(Storyboard.storyboard_number)
                 )
             )
@@ -381,18 +406,26 @@ class AgentTools:
 
         payload = {
             "script": script,
+            "script_scenes": script_scenes(script),
             "characters": [
                 {
                     "id": c.id,
                     "name": c.name,
                     "role": c.role,
                     "appearance": c.appearance or c.final_prompt,
+                    "styling": c.styling,
                     "stylings": styling_by_char.get(c.id, []),
                 }
                 for c in chars
             ],
             "scenes": [
-                {"id": s.id, "location": s.location, "time": s.time, "prompt": s.prompt}
+                {
+                    "id": s.id,
+                    "location": s.location,
+                    "time": s.time,
+                    "prompt": s.prompt,
+                    "lighting": s.lighting,
+                }
                 for s in scenes
             ],
             "props": [
@@ -412,7 +445,7 @@ class AgentTools:
         return json.dumps(payload, ensure_ascii=False)
 
     async def save_storyboards(self, args: dict[str, Any]) -> str:
-        """批量保存分镜段落；replace_existing=true 时先清空该集旧分镜。
+        """批量保存分镜段落；replace_existing=true 时先归档该集旧分镜。
 
         提示词里字段名叫 shot_number，模型列是 storyboard_number，这里做映射。
         角色/道具关联写入 storyboards 的关联表，供后续生视频挂参考图。
@@ -420,18 +453,38 @@ class AgentTools:
         items = self._extract_list(args, "storyboards")
         if not items:
             return "错误：storyboards 为空，没有可保存的分镜"
-        if bool(args.get("replace_existing")):
-            await self._clear_storyboards()
+        if args.get("replace_existing") is True:
+            await archive_storyboards(
+                self.session, self.episode_id, self.drama_id, "重新拆分镜前自动备份"
+            )
 
+        # 只补全明确的 @引用，不因台词提及或同名子串添加画外人物。
+        known: dict[str, tuple[str, int] | None] = {}
+        for model, key in ((Character, "character_ids"), (Prop, "prop_ids")):
+            rows = await self.session.execute(select(model.name, model.id).where(
+                model.drama_id == self.drama_id, model.deleted_at.is_(None)
+            ))
+            for name, entity_id in rows:
+                if name:
+                    known[name] = (key, entity_id) if name not in known else None
+        pattern = "|".join(re.escape(name) for name in sorted(known, key=len, reverse=True))
+        mentions = re.compile(f"@({pattern})") if pattern else None
         created = 0
         for item in items:
+            if mentions:
+                for name in mentions.findall(str(item.get("video_prompt") or "")):
+                    target = known.get(name)
+                    if target:
+                        key, entity_id = target
+                        item[key] = [*_as_id_list(item.get(key)), entity_id]
             number = _as_int(item.get("shot_number") or item.get("storyboard_number"))
             if number is None:
                 number = await self._next_storyboard_number()
             board = Storyboard(
                 episode_id=self.episode_id,
                 storyboard_number=number,
-                scene_id=_as_int(item.get("scene_id")),
+                script_scene=_as_int(item.get("script_scene")),
+                scene_id=await self._scene_id(item.get("scene_id")),
                 title=item.get("title"),
                 location=item.get("location"),
                 time=item.get("time"),
@@ -455,7 +508,9 @@ class AgentTools:
 
         await self.session.flush()
         total = await self.session.scalar(
-            select(func.count()).select_from(Storyboard).where(
+            select(func.count())
+            .select_from(Storyboard)
+            .where(
                 Storyboard.episode_id == self.episode_id,
                 Storyboard.deleted_at.is_(None),
             )
@@ -479,8 +534,17 @@ class AgentTools:
             if board_id is None:
                 return f"错误：第 {number} 个分镜不存在"
 
-        board = await self.session.get(Storyboard, board_id)
-        if board is None or board.episode_id != self.episode_id:
+        board = await self.session.scalar(
+            update(Storyboard)
+            .where(
+                Storyboard.id == board_id,
+                Storyboard.episode_id == self.episode_id,
+                Storyboard.deleted_at.is_(None),
+            )
+            .values(updated_at=utcnow())
+            .returning(Storyboard)
+        )
+        if board is None:
             return "错误：分镜不存在或不属于当前分集"
 
         changed: list[str] = []
@@ -491,8 +555,11 @@ class AgentTools:
         if "duration" in args and args["duration"] is not None:
             board.duration = _as_int(args["duration"]) or board.duration
             changed.append("duration")
+        if "script_scene" in args:
+            board.script_scene = _as_int(args["script_scene"])
+            changed.append("script_scene")
         if "scene_id" in args:
-            board.scene_id = _as_int(args["scene_id"])
+            board.scene_id = await self._scene_id(args["scene_id"])
             changed.append("scene_id")
         if any(k in args for k in ("character_ids", "character_stylings", "prop_ids")):
             await self._bind_storyboard_assets(board, args, replace=True)
@@ -500,35 +567,22 @@ class AgentTools:
         await self.session.flush()
         return f"分镜 {board.storyboard_number} 已更新：{', '.join(changed) or '无改动'}"
 
-    async def _clear_storyboards(self) -> None:
-        """整集重新拆解时清空旧分镜（含关联，避免残留旧镜头）。"""
-        boards = list(
-            (
-                await self.session.execute(
-                    select(Storyboard).where(Storyboard.episode_id == self.episode_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if not boards:
-            return
-        ids = [b.id for b in boards]
-        await self.session.execute(
-            delete(StoryboardCharacter).where(StoryboardCharacter.storyboard_id.in_(ids))
-        )
-        await self.session.execute(
-            delete(StoryboardProp).where(StoryboardProp.storyboard_id.in_(ids))
-        )
-        # 分镜无软删除语义上的保留价值：整集重拆就物理删除，避免编号冲突
-        await self.session.execute(delete(Storyboard).where(Storyboard.id.in_(ids)))
-        await self.session.flush()
+    async def _scene_id(self, value: object) -> int | None:
+        """模型误填其他剧集或已删除场景时，不关联该场景。"""
+        scene_id = _as_int(value)
+        if scene_id is None:
+            return None
+        scene = await self.session.get(Scene, scene_id)
+        if scene is None or scene.deleted_at or scene.drama_id != self.drama_id:
+            return None
+        return scene.id
 
     async def _next_storyboard_number(self) -> int:
         """模型没给编号时顺延，保证同一集内编号唯一。"""
         current = await self.session.scalar(
             select(func.max(Storyboard.storyboard_number)).where(
-                Storyboard.episode_id == self.episode_id
+                Storyboard.episode_id == self.episode_id,
+                Storyboard.deleted_at.is_(None),
             )
         )
         return int(current or 0) + 1
@@ -541,32 +595,52 @@ class AgentTools:
         replace=True 时只清空「本次有传」的那一类关联：只改角色就动角色，
         不把道具关联一起清掉（update_storyboard 曾因此误删道具绑定）。
         """
-        char_ids = _as_id_list(item.get("character_ids"))
-        prop_ids = _as_id_list(item.get("prop_ids"))
+        char_ids = set(_as_id_list(item.get("character_ids")))
+        prop_ids = set(_as_id_list(item.get("prop_ids")))
+        styling_map: dict[int, int] = {}
         if replace:
             if "character_ids" in item or "character_stylings" in item:
-                await self.session.execute(
-                    delete(StoryboardCharacter).where(
-                        StoryboardCharacter.storyboard_id == board.id
+                previous = list(
+                    await self.session.scalars(
+                        select(StoryboardCharacter).where(
+                            StoryboardCharacter.storyboard_id == board.id
+                        )
                     )
+                )
+                if "character_ids" not in item:
+                    char_ids = {link.character_id for link in previous}
+                styling_map = {
+                    link.character_id: link.styling_id
+                    for link in previous
+                    if link.styling_id is not None
+                }
+                await self.session.execute(
+                    delete(StoryboardCharacter).where(StoryboardCharacter.storyboard_id == board.id)
                 )
             if "prop_ids" in item:
                 await self.session.execute(
-                    delete(StoryboardProp).where(
-                        StoryboardProp.storyboard_id == board.id
-                    )
+                    delete(StoryboardProp).where(StoryboardProp.storyboard_id == board.id)
                 )
 
-        styling_map: dict[int, int] = {}
         for pair in item.get("character_stylings") or []:
             if isinstance(pair, dict):
                 cid = _as_int(pair.get("character_id"))
                 sid = _as_int(pair.get("styling_id"))
+                if cid is not None and pair.get("styling_id") is None:
+                    styling_map.pop(cid, None)
                 if cid is not None and sid is not None:
-                    styling_map[cid] = sid
+                    style = await self.session.get(CharacterStyling, sid)
+                    if (
+                        style
+                        and not style.deleted_at
+                        and style.drama_id == self.drama_id
+                        and style.character_id == cid
+                    ):
+                        styling_map[cid] = sid
 
         for cid in char_ids:
-            if await self.session.get(Character, cid) is None:
+            character = await self.session.get(Character, cid)
+            if not character or character.deleted_at or character.drama_id != self.drama_id:
                 continue
             self.session.add(
                 StoryboardCharacter(
@@ -576,7 +650,8 @@ class AgentTools:
                 )
             )
         for pid in prop_ids:
-            if await self.session.get(Prop, pid) is None:
+            prop = await self.session.get(Prop, pid)
+            if not prop or prop.deleted_at or prop.drama_id != self.drama_id:
                 continue
             self.session.add(StoryboardProp(storyboard_id=board.id, prop_id=pid))
 
@@ -596,7 +671,8 @@ class AgentTools:
         col = getattr(model, field)
         dup = await self.session.scalar(
             select(model).where(
-                model.episode_id == self.episode_id, col == target_id  # type: ignore[attr-defined]
+                model.episode_id == self.episode_id,
+                col == target_id,  # type: ignore[attr-defined]
             )
         )
         if dup is None:
@@ -726,8 +802,9 @@ EXTRACTOR_TOOLS: list[dict[str, object]] = [
 
 _STORYBOARD_ITEM = {
     "type": "object",
-    "description": "一个分镜段落（对应一个视频生成任务，8-15 秒）",
+    "description": "一个分镜段落，对应一个视频生成任务",
     "properties": {
+        "script_scene": {"type": "integer", "description": "原剧本场号，S03 填 3，非资产 id"},
         "shot_number": {"type": "integer", "description": "段落序号，按顺序递增，从 1 开始"},
         "title": {"type": "string", "description": "3-5 字镜头标题"},
         "location": {"type": "string", "description": "地点"},
@@ -751,13 +828,16 @@ _STORYBOARD_ITEM = {
         "video_prompt": {
             "type": "string",
             "description": (
-                "视频提示词：按 3 秒一段、每段一行，用 @角色名/@场景名 引用，"
+                "视频提示词：按子镜头标注连续起止秒数，每镜一行，用 @角色名/@场景名 引用，"
                 "含画面、动作、景别与该段台词"
             ),
         },
         "bgm_prompt": {"type": "string", "description": "配乐提示（简洁短语）"},
         "sound_effect": {"type": "string", "description": "音效提示（简洁短语）"},
-        "duration": {"type": "integer", "description": "段落总时长 8-15 秒"},
+        "duration": {
+            "type": "integer",
+            "description": "段落总时长，单位秒，按本次视频模型的时长限制填写",
+        },
         "scene_id": {"type": "integer", "description": "匹配到的场景 id，无匹配则不填"},
         "character_ids": {
             "type": "array",
@@ -782,7 +862,9 @@ _STORYBOARD_ITEM = {
             "description": "本段出现的关键道具 id 列表",
         },
     },
-    "required": ["shot_number", "description", "video_prompt", "duration"],
+    "required": [
+        "shot_number", "description", "image_prompt", "video_prompt", "duration", "result"
+    ],
 }
 
 STORYBOARD_TOOLS: list[dict[str, object]] = [

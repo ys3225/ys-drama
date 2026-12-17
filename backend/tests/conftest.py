@@ -31,6 +31,9 @@ def disable_task_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     会污染开发数据。要测执行逻辑的用例自己 patch AsyncSessionLocal 后直接调 run_task。
     """
     monkeypatch.setattr(settings, "TASK_QUEUE_ENABLED", False)
+    # 即使开发者本地 .env 开了生产登录，测试仍只使用临时库和离线配置。
+    monkeypatch.setattr(settings, "APP_ENV", "development")
+    monkeypatch.setattr(settings, "STUDIO_PASSWORD", "")
 
 
 @pytest.fixture

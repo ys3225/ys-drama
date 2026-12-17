@@ -25,16 +25,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import AdapterCall, MediaAdapter, MediaRequest, ProviderError
 from app.adapters.registry import get_adapter
 from app.config import settings
 from app.core.database import AsyncSessionLocal
+from app.core.path_guard import PathGuardError, safe_resolve
 from app.core.paths import storage_root
 from app.models.asset import Character, CharacterStyling, Prop, Scene, Storyboard
 from app.models.base import utcnow
+from app.models.drama import Drama, Episode
 from app.models.task import Asset, SysTask
 from app.services.ai_config import ConfigNotFoundError, get_media_config
 from app.services.media_download import download_media
@@ -59,7 +61,6 @@ ACTIVE_STATUSES = (STATUS_PROCESSING, STATUS_SUBMITTING)
 FIRST_POLL_COUNT = 6
 LATE_POLL_AFTER_SECONDS = 180
 MOCK_SCHEME = "mock://"
-DOWNLOADABLE_PREFIX = "http"
 
 
 def poll_interval(attempt: int, elapsed: float) -> float:
@@ -96,11 +97,14 @@ NON_RETRYABLE_CODES = ("SetLimitExceeded",)
 """额度用尽类错误：退避几秒也不会变好，重试只是白等，直接失败让用户去控制台。"""
 
 MEDIA_OPTION_KEYS = (
+    "quality",
+    "fps",
     "resolution",
     "ratio",
     "camerafixed",
     "watermark",
     "generate_audio",
+    "with_audio",
     "param_style",
 )
 """可以透传给适配器的厂商参数。
@@ -128,9 +132,7 @@ def media_options(
     return merged
 
 
-def media_duration(
-    config_options: dict[str, object], params: dict[str, object]
-) -> int | None:
+def media_duration(config_options: dict[str, object], params: dict[str, object]) -> int | None:
     """解析视频时长（秒），任务级优先、配置级兜底。
 
     `duration` 不走 `media_options`：它在 `MediaRequest` 里是独立字段，适配器要拿它
@@ -216,16 +218,30 @@ class TaskRunner:
         """是否接管了上次未跑完的任务（已有供应商任务号或素材地址）。"""
 
     async def claim(self) -> bool:
-        """认领任务：只有未完成状态才可认领，避免重复执行。"""
-        task = await self.session.get(SysTask, self.task_id)
-        if task is None or task.status not in ACTIVE_STATUSES:
-            logger.info("task %s skipped (status=%s)", self.task_id, getattr(task, "status", None))
+        """原子认领排队任务。已提交的任务只能在恢复流程重新排队后认领。"""
+        stmt = (
+            update(SysTask)
+            .where(
+                SysTask.id == self.task_id,
+                or_(
+                    SysTask.status == STATUS_PROCESSING,
+                    and_(
+                        SysTask.status == STATUS_SUBMITTING,
+                        SysTask.stage == "queued",
+                        or_(SysTask.task_id != "", SysTask.result_url != ""),
+                    ),
+                ),
+            )
+            .values(status=STATUS_SUBMITTING, stage="submitting")
+            .returning(SysTask)
+        )
+        task = await self.session.scalar(stmt)
+        if task is None:
+            logger.info("task %s already claimed or unavailable", self.task_id)
             return False
         self.task = task
         # 有远端凭据说明上一次已经提交出去了：这是续跑，阶梯时长要接着原来的算
         self.resumed = bool(task.task_id or task.result_url)
-        task.status = STATUS_SUBMITTING
-        task.stage = "submitting"
         await self.session.commit()
         return True
 
@@ -251,14 +267,38 @@ class TaskRunner:
     async def run(self) -> None:
         """主流程：取配置 → 提交 → 轮询（视频）→ 下载 → 落库。"""
         task = self.task
+        if task.result_url and task.provider != "mock":
+            # 即使配置已停用或参考图已清理，已经拿到的成品仍可直接取回。
+            request = MediaRequest(
+                kind="video" if task.type == "video" else "image",
+                model=task.model or "",
+                prompt=task.prompt or "",
+            )
+            relative, placeholder = await self._persist(task, task.result_url, request)
+            await self._finish_ok(task.result_url, relative, placeholder)
+            return
+        if not self.resumed and task.storyboard_id and not await self._current_board():
+            raise ProviderError("TARGET_CHANGED", "分镜已修改或归档，请从当前分镜重新生成")
         config = await get_media_config(self.session, task.type or "image", task.config_id)
+        if (task.provider and task.provider != config.provider) or (
+            task.config_base_url and task.config_base_url != config.base_url
+        ):
+            raise ProviderError("CONFIG_CHANGED", "服务地址或厂商已变化，请恢复原配置或新建任务")
         adapter = get_adapter(task.provider or config.provider)
         task.provider = adapter.name
         task.model = task.model or config.model
         task.config_base_url = config.base_url
         await self.session.commit()
 
-        request = await self._build_request(task, task.model or config.model, config.options)
+        options = (task.params or {}).get("options")
+        request = await self._build_request(
+            task,
+            task.model or config.model,
+            options if isinstance(options, dict) else config.options,
+        )
+        # 参考图查询会打开读事务，等待供应商前归还连接。
+        if self.session.in_transaction():
+            await self.session.commit()
         url = await self._acquire_url(adapter, request, config.base_url, config.api_key)
         relative, placeholder = await self._persist(task, url, request)
         await self._finish_ok(url, relative, placeholder)
@@ -270,10 +310,12 @@ class TaskRunner:
     ) -> MediaRequest:
         """把任务行翻译成适配器入参；参考图从 assets 表按 id 取本地文件。"""
         params = task.params or {}
-        references = await self._local_paths(params.get("reference_asset_ids"))
+        references = (
+            [] if self.resumed else await self._local_paths(params.get("reference_asset_ids"))
+        )
         first_frame = None
         first_id = params.get("first_frame_asset_id")
-        if isinstance(first_id, int):
+        if not self.resumed and isinstance(first_id, int):
             paths = await self._local_paths([first_id])
             first_frame = paths[0] if paths else None
         duration = media_duration(config_options, params)
@@ -298,9 +340,18 @@ class TaskRunner:
             if not isinstance(asset_id, int):
                 continue
             asset = await self.session.get(Asset, asset_id)
-            if asset is None or not asset.local_path:
+            if (
+                asset is None
+                or not asset.local_path
+                or asset.deleted_at
+                or asset.type != "image"
+                or asset.drama_id != self.task.drama_id
+            ):
                 raise ProviderError("REFERENCE_MISSING", "参考图资产不存在，请重新生成")
-            path = storage_root() / asset.local_path
+            try:
+                path = safe_resolve(asset.local_path, storage_root())
+            except PathGuardError as exc:
+                raise ProviderError("REFERENCE_MISSING", "参考图文件路径无效") from exc
             if not path.is_file():
                 raise ProviderError("REFERENCE_MISSING", "参考图文件已丢失，请重新生成")
             paths.append(path)
@@ -320,12 +371,7 @@ class TaskRunner:
                 raise ProviderError("PROVIDER_BAD_RESPONSE", "mock 适配器未返回素材地址")
             return result.url
 
-        if task.result_url and task.result_url.startswith(DOWNLOADABLE_PREFIX):
-            return task.result_url  # 断点续跑：图已提交过，直接复用地址
-
-        remote_id = task.task_id or await self._submit(
-            adapter, request, base_url, api_key
-        )
+        remote_id = task.task_id or await self._submit(adapter, request, base_url, api_key)
         if request.kind == "image" or not adapter.supports_poll:
             url = task.result_url
             if not url:
@@ -390,19 +436,19 @@ class TaskRunner:
 
     # ---------- 下载与落库 ----------
 
-    async def _persist(
-        self, task: SysTask, url: str, request: MediaRequest
-    ) -> tuple[str, bool]:
+    async def _persist(self, task: SysTask, url: str, request: MediaRequest) -> tuple[str, bool]:
         """下载素材到 storage 并返回 (相对路径, 是否占位)。"""
         relative = relative_media_path(task, request.kind, self._attempt(task))
         destination = destination_for(relative)
         task.stage = "downloading"
         await self.session.commit()
 
-        if url.startswith(MOCK_SCHEME):
+        if task.provider == "mock" and url.startswith(MOCK_SCHEME):
             from app.adapters.mock_media import materialize, seed_from_url
 
-            placeholder = materialize(request, destination, seed_from_url(url))
+            placeholder = await asyncio.to_thread(
+                materialize, request, destination, seed_from_url(url)
+            )
             return relative, placeholder
 
         await download_media(url, destination, request.kind)
@@ -423,9 +469,9 @@ class TaskRunner:
         )
         self.session.add(asset)
         await self.session.flush()
-        await self._bind_entity(public_url(relative))
+        attached = await self._bind_entity(public_url(relative))
         self.task.status = STATUS_COMPLETED
-        self.task.stage = "completed"
+        self.task.stage = "completed" if attached else "archived"
         self.task.result_url = url
         self.task.local_path = relative
         self.task.completed_at = utcnow()
@@ -452,29 +498,59 @@ class TaskRunner:
             return
         logger.warning("task %s failed: %s %s", self.task_id, code, message)
 
-    async def _bind_entity(self, url: str) -> None:
-        """把生成结果回填到目标实体的图片/视频字段，前端无需二次操作。"""
+    async def _current_board(self) -> Storyboard | None:
+        """校验镜头版本和归属；重新读取数据库，不沿用提交前的缓存。"""
         task = self.task
+        stmt = (
+            select(Storyboard)
+            .join(Episode, Episode.id == Storyboard.episode_id)
+            .join(Drama, Drama.id == Episode.drama_id)
+            .where(
+                Storyboard.id == task.storyboard_id,
+                Storyboard.deleted_at.is_(None),
+                Episode.deleted_at.is_(None),
+                Drama.id == task.drama_id,
+                Drama.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
+        version = (task.params or {}).get("target_version")
+        if version:
+            stmt = stmt.where(Storyboard.updated_at == version)
+        return await self.session.scalar(stmt)
+
+    async def _bind_entity(self, url: str) -> bool:
+        """已修改或删除的目标不再回填，生成结果只存入历史素材。"""
+        task = self.task
+        if task.storyboard_id:
+            board = await self._current_board()
+            if board is None:
+                return False
+            if task.type == "video":
+                board.video_url = url
+                if board.status == "needs_frame":
+                    board.composed_image = None
+                board.status = "video_ready"
+            else:
+                board.composed_image = url
+                board.status = "needs_video" if board.video_url else "frame_ready"
+            return True
         targets: list[tuple[type, int | None, str]] = [
             (Character, task.character_id, "image_url"),
             (CharacterStyling, task.styling_id, "image_url"),
             (Scene, task.scene_id, "image_url"),
             (Prop, task.prop_id, "image_url"),
-            (
-                Storyboard,
-                task.storyboard_id,
-                "video_url" if task.type == "video" else "composed_image",
-            ),
         ]
         for model, row_id, field in targets:
             if row_id is None:
                 continue
-            is_image_field = field in {"image_url", "composed_image"}
-            if (task.type == "image") != is_image_field:
-                continue
+            if task.type != "image":
+                return False
             row = await self.session.get(model, row_id)
-            if row is not None:
+            if row is not None and not row.deleted_at and row.drama_id == task.drama_id:
                 setattr(row, field, url)
+                return True
+        return False
 
     # ---------- HTTP ----------
 
@@ -486,15 +562,17 @@ class TaskRunner:
             timeout=httpx.Timeout(60.0, connect=10.0),
         )
 
-    async def _request(
-        self, client: httpx.AsyncClient, call: AdapterCall
-    ) -> dict[str, object]:
+    async def _request(self, client: httpx.AsyncClient, call: AdapterCall) -> dict[str, object]:
         """执行适配器产出的调用，把供应商错误映射成 ProviderError。
 
         限流重试策略见 should_retry：只有"确定没被受理"的情况才自动重发，
         需要计费的提交不做盲目重试，宁可失败让用户手动确认。
         """
-        from app.adapters.ark_media import map_http_error
+        # 按厂商选择错误映射：ark/zhipu 的错误码语义不同，文案要对应各自的控制台
+        if (self.task.provider or "").strip().lower() == "zhipu":
+            from app.adapters.zhipu_media import map_http_error
+        else:
+            from app.adapters.ark_media import map_http_error
 
         budget = max(0, settings.PROVIDER_RETRY_MAX)
         response: httpx.Response | None = None
@@ -556,11 +634,7 @@ class TaskRunner:
         max_age = max(0, settings.TASK_RECOVER_MAX_AGE_HOURS) * 3600
         async with AsyncSessionLocal() as session:
             rows = list(
-                (
-                    await session.execute(
-                        select(SysTask).where(SysTask.status.in_(ACTIVE_STATUSES))
-                    )
-                )
+                (await session.execute(select(SysTask).where(SysTask.status.in_(ACTIVE_STATUSES))))
                 .scalars()
                 .all()
             )
@@ -569,21 +643,18 @@ class TaskRunner:
             expired = 0
             for task in rows:
                 created = parse_iso(task.created_at)
-                if (
-                    max_age
-                    and created is not None
-                    and (now - created).total_seconds() > max_age
-                ):
+                if max_age and created is not None and (now - created).total_seconds() > max_age:
                     _mark_failed(
                         task,
                         "TASK_EXPIRED",
-                        "任务已超过恢复时限，供应商侧多半已过期，请重新生成",
+                        "任务已超过自动恢复时限，手动重试可继续查询已受理的任务",
                     )
                     expired += 1
                     continue
-                if task.status == STATUS_SUBMITTING and not (
-                    task.task_id or task.result_url
-                ):
+                if task.provider == "mock":
+                    # 本地合成没有付费请求和远端任务号，中断后可直接重做。
+                    task.status = STATUS_PROCESSING
+                if task.status == STATUS_SUBMITTING and not (task.task_id or task.result_url):
                     _mark_failed(
                         task,
                         "SUBMIT_UNKNOWN",

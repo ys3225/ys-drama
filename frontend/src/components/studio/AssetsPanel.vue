@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, ref, watch } from 'vue'
+import { ElAlert, ElButton, ElCard, ElEmpty, ElIcon, ElImage, ElInput, ElMessage, ElMessageBox } from 'element-plus'
 import { Loading } from '@element-plus/icons-vue'
 import { useI18n } from '@/composables/useI18n'
 import { useDramaStore } from '@/stores/drama'
 import { useAgentStore } from '@/stores/agent'
 import { useTaskStore } from '@/stores/task'
-import { getAssets, type AssetsResult } from '@/api/assets'
+import { addProp, getAssets, type AssetsResult } from '@/api/assets'
+import ModelPicker from './ModelPicker.vue'
 
 const props = defineProps<{ episodeId: number }>()
 const emit = defineEmits<{ next: [] }>()
@@ -14,9 +15,37 @@ const { t } = useI18n()
 const store = useDramaStore()
 const agent = useAgentStore()
 const taskStore = useTaskStore()
+const picker = ref<InstanceType<typeof ModelPicker> | null>(null)
 const assets = ref<AssetsResult>({ characters: [], scenes: [], props: [] })
 const loadingAssets = ref(false)
-const dramaId = ref<number | null>(null)
+const assetsFailed = ref(false)
+const missingOnly = ref(false)
+const visible = computed(() => {
+  const show = (item: { image_url: string | null }) => !missingOnly.value || !item.image_url
+  return {
+    characters: assets.value.characters.filter(show),
+    props: assets.value.props.filter(show),
+    scenes: assets.value.scenes.filter(show),
+  }
+})
+const propName = ref('')
+const propDescription = ref('')
+const adding = ref(false)
+
+async function saveProp() {
+  adding.value = true
+  try {
+    await addProp(props.episodeId, propName.value.trim(), propDescription.value.trim())
+    propName.value = ''
+    propDescription.value = ''
+    await loadAssets()
+    ElMessage.success(t('studio.saved'))
+  } catch {
+    // The API interceptor displays the reason. Keep the form available for corrections.
+  } finally {
+    adding.value = false
+  }
+}
 
 type TargetKind = 'character' | 'scene' | 'prop'
 const TARGET_FIELD: Record<TargetKind, 'character_id' | 'scene_id' | 'prop_id'> = {
@@ -47,15 +76,27 @@ function promptFor(kind: TargetKind, row: Record<string, unknown>): string {
 }
 
 async function generate(kind: TargetKind, row: Record<string, unknown>) {
+  const model = picker.value?.current
+  if (!model || !picker.value?.available) {
+    ElMessage.warning(t('settings.unavailable'))
+    return
+  }
   const prompt = promptFor(kind, row)
   if (!prompt.trim()) {
     ElMessage.warning(t('studio.assetsPanel.noPrompt'))
     return
   }
   const id = row.id as number
+  if (model.provider !== 'mock') {
+    try {
+      await ElMessageBox.confirm(t('ui.costImage', { model: model.model }), t('common.tip'), { type: 'warning' })
+    } catch { return }
+  }
   const created = await taskStore.generateImage({
     prompt,
     [TARGET_FIELD[kind]]: id,
+    config_id: model.id,
+    config_updated_at: model.updated_at,
   })
   if (!created) {
     ElMessage.error(taskStore.error)
@@ -65,17 +106,17 @@ async function generate(kind: TargetKind, row: Record<string, unknown>) {
 }
 
 async function loadAssets(): Promise<void> {
-  const ep = await store.getEpisode(props.episodeId)
-  dramaId.value = ep.drama_id
+  assetsFailed.value = false
   loadingAssets.value = true
   try {
+    const ep = await store.getEpisode(props.episodeId)
     assets.value = await getAssets(ep.drama_id)
+  } catch {
+    assetsFailed.value = true
   } finally {
     loadingAssets.value = false
   }
-  await taskStore.loadMeta()
-  await taskStore.load(ep.drama_id)
-  taskStore.startPolling(ep.drama_id)
+
 }
 
 /** 轮询到有结果时刷新资产卡片上的图片 */
@@ -85,14 +126,20 @@ onMounted(() => {
   void loadAssets()
 })
 
-onUnmounted(() => taskStore.stopPolling())
+watch(
+  () => taskStore.tasks.filter(t => t.type === 'image' && taskStore.isActive(t)).length,
+  (now, before) => {
+    if (now < before) void loadAssets()
+  },
+)
 
 async function extract(): Promise<void> {
-  await agent.runExtract(props.episodeId)
+  const ok = await agent.runExtract(props.episodeId)
   if (agent.error) {
     ElMessage.error(agent.error)
     return
   }
+  if (!ok) return
   await loadAssets()
   ElMessage.success(t('studio.assetsPanel.extracted'))
 }
@@ -107,7 +154,7 @@ async function extract(): Promise<void> {
           <el-icon class="is-loading"><Loading /></el-icon>
           {{ t('studio.assetsPanel.busy', { n: taskStore.activeCount }) }}
         </span>
-        <el-button type="primary" :loading="agent.running" @click="extract">
+        <el-button type="primary" :disabled="assetsFailed || loadingAssets" :loading="agent.running" @click="extract">
           {{ agent.running ? t('studio.assetsPanel.extracting') : t('studio.assetsPanel.extract') }}
         </el-button>
         <el-button type="success" @click="emit('next')">
@@ -116,8 +163,11 @@ async function extract(): Promise<void> {
       </div>
     </div>
 
+    <label><input v-model="missingOnly" type="checkbox"> {{ t('ui.filter') }}</label>
+    <div v-if="assetsFailed" role="alert" class="failure">{{ t('ui.failed') }} <el-button @click="loadAssets">{{ t('common.retry') }}</el-button></div>
+    <ModelPicker ref="picker" :episode-id="episodeId" kind="image" />
     <el-alert
-      v-if="agent.error"
+      v-if="agent.error && agent.stage === 'assets'"
       type="error"
       :title="agent.error"
       show-icon
@@ -133,12 +183,14 @@ async function extract(): Promise<void> {
       style="margin-bottom: 12px"
     />
 
-    <div v-loading="loadingAssets" class="asset-grid">
+    <el-alert v-if="!loadingAssets && !assets.props.length && agent.stage === 'assets' && !agent.running"
+      :title="t('studio.assetsPanel.emptyCheck')" type="warning" :closable="false" show-icon />
+    <div v-if="!assetsFailed" v-loading="loadingAssets" class="asset-grid">
       <el-card shadow="never" :header="t('studio.assetsPanel.characters')">
-        <div v-if="assets.characters.length" class="cards">
-          <div v-for="c in assets.characters" :key="c.id" class="asset-card">
+        <div v-if="visible.characters.length" class="cards">
+          <div v-for="c in visible.characters" :key="c.id" class="asset-card">
             <div class="asset-media">
-              <el-image v-if="c.image_url" :src="c.image_url" fit="cover" class="thumb" />
+              <el-image v-if="c.image_url" :src="c.image_url" fit="contain" class="thumb" :preview-src-list="[c.image_url]" preview-teleported />
               <div v-else class="thumb placeholder">{{ t('studio.assetsPanel.notGenerated') }}</div>
             </div>
             <div class="asset-body">
@@ -156,14 +208,14 @@ async function extract(): Promise<void> {
             </div>
           </div>
         </div>
-        <el-empty v-else :description="t('studio.assetsPanel.noCharacters')" :image-size="60" />
+        <el-empty v-else :description="t(missingOnly ? 'ui.noShots' : 'studio.assetsPanel.noCharacters')" :image-size="60" />
       </el-card>
 
       <el-card shadow="never" :header="t('studio.assetsPanel.scenes')">
-        <div v-if="assets.scenes.length" class="cards">
-          <div v-for="s in assets.scenes" :key="s.id" class="asset-card">
+        <div v-if="visible.scenes.length" class="cards">
+          <div v-for="s in visible.scenes" :key="s.id" class="asset-card">
             <div class="asset-media">
-              <el-image v-if="s.image_url" :src="s.image_url" fit="cover" class="thumb" />
+              <el-image v-if="s.image_url" :src="s.image_url" fit="contain" class="thumb" :preview-src-list="[s.image_url]" preview-teleported />
               <div v-else class="thumb placeholder">{{ t('studio.assetsPanel.notGenerated') }}</div>
             </div>
             <div class="asset-body">
@@ -181,14 +233,22 @@ async function extract(): Promise<void> {
             </div>
           </div>
         </div>
-        <el-empty v-else :description="t('studio.assetsPanel.noScenes')" :image-size="60" />
+        <el-empty v-else :description="t(missingOnly ? 'ui.noShots' : 'studio.assetsPanel.noScenes')" :image-size="60" />
       </el-card>
 
       <el-card shadow="never" :header="t('studio.assetsPanel.props')">
-        <div v-if="assets.props.length" class="cards">
-          <div v-for="p in assets.props" :key="p.id" class="asset-card">
+        <details class="prop-editor">
+          <summary>{{ t('studio.assetsPanel.addProp') }}</summary>
+          <el-input v-model="propName" maxlength="100" :placeholder="t('studio.assetsPanel.propName')" />
+          <el-input v-model="propDescription" maxlength="2000" type="textarea" :rows="3"
+            :placeholder="t('studio.assetsPanel.propDescription')" />
+          <el-button size="small" type="primary" :loading="adding" @click="saveProp"
+            :disabled="agent.running || !propName.trim() || !propDescription.trim()">{{ t('common.save') }}</el-button>
+        </details>
+        <div v-if="visible.props.length" class="cards">
+          <div v-for="p in visible.props" :key="p.id" class="asset-card">
             <div class="asset-media">
-              <el-image v-if="p.image_url" :src="p.image_url" fit="cover" class="thumb" />
+              <el-image v-if="p.image_url" :src="p.image_url" fit="contain" class="thumb" :preview-src-list="[p.image_url]" preview-teleported />
               <div v-else class="thumb placeholder">{{ t('studio.assetsPanel.notGenerated') }}</div>
             </div>
             <div class="asset-body">
@@ -205,26 +265,29 @@ async function extract(): Promise<void> {
             </div>
           </div>
         </div>
-        <el-empty v-else :description="t('studio.assetsPanel.noProps')" :image-size="60" />
+        <el-empty v-else :description="t(missingOnly ? 'ui.noShots' : 'studio.assetsPanel.noProps')" :image-size="60" />
       </el-card>
     </div>
 
-    <div v-if="agent.statusLog.length" class="status-log">
+    <div v-if="agent.statusLog.length && agent.stage === 'assets'" class="status-log">
       <span v-for="(line, i) in agent.statusLog" :key="i" class="status-item">{{ line }}</span>
     </div>
   </div>
 </template>
 
 <style scoped>
-.panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+.prop-editor { margin-bottom: 12px; }
+.prop-editor summary { cursor: pointer; color: var(--el-color-primary); font-size: 13px; }
+.prop-editor > * { margin-bottom: 8px; }
+.panel-header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; margin-bottom: 16px; }
 .panel-header h2 { margin: 0; font-size: 20px; }
-.actions { display: flex; gap: 8px; align-items: center; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .busy-hint { font-size: 12px; color: var(--color-muted); display: inline-flex; gap: 4px; align-items: center; }
-.asset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 312px), 1fr)); gap: 12px; }
 .cards { display: flex; flex-direction: column; gap: 10px; }
-.asset-card { display: flex; gap: 10px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; }
-.asset-media { flex: 0 0 96px; }
-.thumb { width: 96px; height: 96px; border-radius: 4px; display: block; }
+.asset-card { display: flex; min-width: 0; box-sizing: border-box; gap: 10px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: 6px; }
+.asset-media { flex: 0 0 clamp(64px, 28%, 96px); min-width: 0; }
+.thumb { width: 100%; height: auto; aspect-ratio: 1; border-radius: 4px; display: block; }
 .thumb.placeholder { display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--color-muted); background: var(--color-bg); border: 1px dashed var(--color-border); }
 .asset-body { flex: 1; min-width: 0; }
 .asset-name { font-weight: 500; margin-bottom: 4px; }

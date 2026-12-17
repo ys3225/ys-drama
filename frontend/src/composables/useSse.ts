@@ -1,8 +1,7 @@
 /**
  * SSE 流式连接封装。
  *
- * 必须用 fetch + ReadableStream 手动解析，不能用 EventSource：
- * EventSource 只支持 GET 且无法携带 Authorization header，JWT 鉴权下必然 401。
+ * 通过同源 POST 提交参数，浏览器自动携带工作室会话。
  */
 import { i18n } from '@/locales'
 
@@ -13,44 +12,57 @@ export interface SseHandlers {
 }
 
 export async function streamSse(url: string, body: unknown, handlers: SseHandlers): Promise<void> {
-  const token = localStorage.getItem('token')
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify(body),
     signal: handlers.signal,
   })
 
   if (!response.ok || !response.body) {
-    handlers.onError?.(
-      new Error(i18n.global.t('errors.sseFailed', { status: response.status })),
-    )
-    return
+    if (response.status === 401) window.dispatchEvent(new Event('studio-expired'))
+    const body = await response.json().catch(() => null)
+    const message = typeof body?.detail === 'string'
+      ? body.detail
+      : i18n.global.t('errors.sseFailed', { status: response.status })
+    const error = new Error(message)
+    handlers.onError?.(error)
+    throw error
   }
 
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
 
-    // SSE 以空行分隔事件
-    const blocks = buffer.split('\n\n')
-    buffer = blocks.pop() ?? ''
-    for (const block of blocks) {
-      let event = 'message'
-      const dataLines: string[] = []
-      for (const line of block.split('\n')) {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      // 保留半个 UTF-8 字符、跨块的 CRLF 及正文两端的空格。
+      const blocks = buffer.split(/\r?\n\r?\n/)
+      buffer = blocks.pop() ?? ''
+      for (const block of blocks) {
+        let event = 'message'
+        const dataLines: string[] = []
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith('event:')) event = line.slice(6).trim()
+          if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
+        }
+        if (!dataLines.length) continue
+        const data = dataLines.join('\n')
+        handlers.onEvent(event, data)
+        if (event === 'error') throw new Error(data || i18n.global.t('common.failed'))
+        if (event === 'done') return
       }
-      if (dataLines.length) handlers.onEvent(event, dataLines.join('\n'))
     }
+    // 未收到 done 的 EOF 可能来自断线或代理故障，不能标为保存成功。
+    throw new Error(i18n.global.t('errors.networkError'))
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
 }

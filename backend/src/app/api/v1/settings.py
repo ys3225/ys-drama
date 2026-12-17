@@ -8,15 +8,21 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from app.adapters.registry import available_providers
 from app.core.path_guard import PathGuardError, safe_resolve
 from app.core.response import ok
 from app.core.security import InvalidTokenError, decrypt_secret, encrypt_secret
 from app.dependencies import SessionDep
 from app.models.agent import AgentBinding
 from app.models.config import AIServiceConfig, AppSetting, StylePreset
+from app.models.drama import Drama, Episode
+from app.models.task import SysTask
 from app.repositories.config import (
     AgentBindingRepository,
     AIServiceConfigRepository,
@@ -37,6 +43,7 @@ from app.schemas.config import (
     StylePresetOut,
     StylePresetUpdate,
 )
+from app.services.ai_config import ConfigNotFoundError, validate_service_url
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -65,6 +72,82 @@ def _validate_service_type(value: str | None) -> None:
 
 
 # ---- AI 服务配置 ----
+async def _validate_and_select(
+    session: SessionDep, entity: AIServiceConfig, new_key: str | None, *, needs_key: bool
+) -> None:
+    """校验配置与凭据，切换默认值和保存新配置在同一事务完成。"""
+    _validate_service_type(entity.service_type)
+    if not entity.service_type or not (entity.name or "").strip():
+        raise HTTPException(422, "请填写服务类型和名称")
+    entity.provider = (entity.provider or "ark").strip().lower()
+    if entity.service_type != "text" and entity.provider not in available_providers():
+        raise HTTPException(422, "尚未接入该媒体服务")
+    if entity.settings:
+        try:
+            options = json.loads(entity.settings)
+            if not isinstance(options, dict):
+                raise ValueError
+        except ValueError as exc:
+            raise HTTPException(422, "额外参数须为有效 JSON 对象") from exc
+    if entity.provider == "mock":
+        if entity.service_type == "text":
+            raise HTTPException(422, "本地测试仅用于图片和视频")
+        entity.base_url = "https://mock.invalid"
+        entity.api_key = encrypt_secret("")
+        entity.model = entity.model or f"mock-{entity.service_type}"
+    else:
+        entity.base_url = (entity.base_url or "").strip().rstrip("/")
+        try:
+            validate_service_url(entity.base_url)
+        except ConfigNotFoundError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not (entity.model or "").strip():
+            raise HTTPException(422, "请填写模型 ID")
+        if (new_key or "").strip():
+            entity.api_key = encrypt_secret(new_key.strip())
+        elif needs_key:
+            raise HTTPException(422, "新增配置或更换服务地址时请填写 API Key")
+    entity.is_default = bool(entity.is_active and entity.is_default)
+    if entity.is_default:
+        with session.no_autoflush:
+            await session.execute(
+                update(AIServiceConfig)
+                .where(
+                    AIServiceConfig.service_type == entity.service_type,
+                    AIServiceConfig.id != entity.id,
+                    AIServiceConfig.is_default.is_(True),
+                )
+                .values(is_default=False)
+            )
+
+
+async def _ensure_idle(session: SessionDep, config_id: int) -> None:
+    """在途任务需继续使用提交时的服务配置。"""
+    active = await session.scalar(
+        select(SysTask.id)
+        .where(SysTask.config_id == config_id, SysTask.status.in_(("processing", "submitting")))
+        .limit(1)
+    )
+    if active is not None:
+        raise HTTPException(409, "此配置有任务执行中，请等任务完成后再修改")
+
+
+async def _ensure_unbound(session: SessionDep, config_id: int) -> None:
+    """避免分集留下悬空配置。"""
+    episode = await session.scalar(
+        select(Episode.id)
+        .join(Drama, Drama.id == Episode.drama_id)
+        .where(
+            Drama.deleted_at.is_(None),
+            Episode.deleted_at.is_(None),
+            or_(Episode.image_config_id == config_id, Episode.video_config_id == config_id),
+        )
+        .limit(1)
+    )
+    if episode is not None:
+        raise HTTPException(409, f"请先解除分集 #{episode} 的配置绑定")
+
+
 @router.get("/configs")
 async def list_configs(
     session: SessionDep,
@@ -72,11 +155,10 @@ async def list_configs(
 ) -> dict[str, object]:
     """列出 AI 配置，可按类型过滤；密钥一律脱敏。"""
     _validate_service_type(service_type)
-    repo = AIServiceConfigRepository(session)
+    query = select(AIServiceConfig).order_by(AIServiceConfig.priority.desc(), AIServiceConfig.id)
     if service_type:
-        items = await repo.list(service_type=service_type, order_by="priority")
-    else:
-        items = await repo.list(order_by="priority")
+        query = query.where(AIServiceConfig.service_type == service_type)
+    items = await session.scalars(query)
     return ok([_config_out(item) for item in items])
 
 
@@ -87,9 +169,9 @@ async def create_config(
 ) -> dict[str, object]:
     """新建 AI 配置；明文 api_key 加密后入库。"""
     _validate_service_type(payload.service_type)
-    data = payload.model_dump()
-    data["api_key"] = encrypt_secret(data["api_key"])
-    entity = await AIServiceConfigRepository(session).add(AIServiceConfig(**data))
+    entity = AIServiceConfig(**payload.model_dump(exclude={"api_key"}))
+    await _validate_and_select(session, entity, payload.api_key, needs_key=True)
+    await AIServiceConfigRepository(session).add(entity)
     return ok(_config_out(entity), "created")
 
 
@@ -101,17 +183,25 @@ async def update_config(
 ) -> dict[str, object]:
     """更新 AI 配置；api_key 留空则保持原密钥不变。"""
     _validate_service_type(payload.service_type)
+    # 和任务创建、分集绑定共用写锁，避免检查后才有新任务入队。
+    await session.execute(text("BEGIN IMMEDIATE"))
     repo = AIServiceConfigRepository(session)
     entity = await repo.get(config_id)
     if entity is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="配置不存在")
-    for key, value in payload.model_dump(exclude_unset=True).items():
-        if key == "api_key" and value:
-            setattr(entity, key, encrypt_secret(value))
-        elif key == "api_key":
-            continue
-        else:
-            setattr(entity, key, value)
+    await _ensure_idle(session, config_id)
+    old_url = entity.base_url.strip().rstrip("/")
+    old_provider = (entity.provider or "ark").strip().lower()
+    old_type, old_active = entity.service_type, entity.is_active
+    for key, value in payload.model_dump(exclude_unset=True, exclude={"api_key"}).items():
+        setattr(entity, key, value)
+    changed = old_url != (entity.base_url or "").strip().rstrip("/") or old_provider != (
+        entity.provider or "ark"
+    ).strip().lower()
+    if changed or entity.service_type != old_type or (old_active and not entity.is_active):
+        with session.no_autoflush:
+            await _ensure_unbound(session, config_id)
+    await _validate_and_select(session, entity, payload.api_key, needs_key=changed)
     await session.flush()
     return ok(_config_out(entity), "updated")
 
@@ -119,10 +209,13 @@ async def update_config(
 @router.delete("/configs/{config_id}")
 async def delete_config(session: SessionDep, config_id: int) -> dict[str, object]:
     """硬删除 AI 配置（配置域表无软删除）。"""
+    await session.execute(text("BEGIN IMMEDIATE"))
     repo = AIServiceConfigRepository(session)
     entity = await repo.get(config_id)
     if entity is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="配置不存在")
+    await _ensure_idle(session, config_id)
+    await _ensure_unbound(session, config_id)
     await session.delete(entity)
     await session.flush()
     return ok({"id": config_id}, "deleted")

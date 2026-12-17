@@ -66,6 +66,7 @@ async def build_asset(
         "task_id": task.id,
         "checksum_sha256": checksum,
         "probe_tool": info.probe_tool,
+        "duration_seconds": info.duration,
         "placeholder": placeholder,
     }
     return Asset(

@@ -1,7 +1,9 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import { ElLoading } from 'element-plus'
 import 'element-plus/dist/index.css'
+import 'element-plus/theme-chalk/dark/css-vars.css'
+document.documentElement.classList.add('dark')
 
 import App from './App.vue'
 import router from './router'
@@ -15,6 +17,6 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 app.use(i18n)
-// Element Plus 的内置文案在 App.vue 用 el-config-provider 跟随语言切换
-app.use(ElementPlus)
+// 各页面自行导入所需组件，只有通用的 v-loading 指令在这里注册。
+app.use(ElLoading)
 app.mount('#app')

@@ -22,8 +22,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.prompt_loader import load_system_prompt
 from app.agents.tools.agent_tools import AgentTools
+from app.models.drama import Episode
 from app.services.ai_config import TextModelConfig
-from app.services.llm_client import LLMClient
+from app.services.continuity import review_episode
+from app.services.dialogue import relative_timecodes
+from app.services.llm_client import LLMClient, LLMError
 
 
 class AgentState(TypedDict, total=False):
@@ -33,9 +36,13 @@ class AgentState(TypedDict, total=False):
     episode_id: int
     drama_id: int
     config: TextModelConfig
+    fallbacks: list[TextModelConfig]
+    on_fallback: Any
     lang: str
     agent_type: str
     user_instruction: str
+    video_provider: str
+    target_duration: int | None
     tools_def: list[dict[str, object]]
     system_prompt: str
     result_text: str
@@ -55,7 +62,67 @@ async def _load_prompt(state: AgentState) -> dict[str, object]:
 async def _run_tools(state: AgentState) -> dict[str, object]:
     """function calling 循环节点。"""
     tools = AgentTools(state["session"], state["episode_id"], state["drama_id"])
-    client = LLMClient(state["config"])
+    client = LLMClient(
+        state["config"],
+        fallbacks=state.get("fallbacks"),
+        on_fallback=state.get("on_fallback"),
+    )
+    allowed = {
+        str(fn["name"])
+        for item in state["tools_def"]
+        if isinstance((fn := item.get("function")), dict)
+    }
+    # 只收到模型的总结文本不能表示已保存。每种声明的保存工具都要实际执行，
+    # 资产提取无道具时也按工作区约定显式提交空数组。
+    pending = {name for name in allowed if name.startswith("save_")}
+
+    next_shot = 1
+    elapsed = 0
+
+    async def execute(name: str, args: dict[str, object]) -> str:
+        """限定当前 Agent 的工具集，任一写操作失败均回滚整次执行。"""
+        nonlocal next_shot, elapsed
+        if name not in allowed:
+            raise LLMError("模型请求了当前流程未提供的工具，请重试")
+        if name == "save_script":
+            content = args.get("content") or args.get("script_content")
+            if not isinstance(content, str) or not content.strip():
+                raise LLMError("改写结果为空，已保留原剧本")
+        if name.startswith("save_dedup_"):
+            key = name.removeprefix("save_dedup_")
+            if not isinstance(args.get(key, args.get("items")), list):
+                raise LLMError("模型返回的资产列表格式有误，请重试")
+        if name == "save_storyboards":
+            if (args.get("replace_existing") is True) != (next_shot == 1):
+                raise LLMError("分镜批次覆盖标记错误，已保留旧分镜")
+            batch = args.get("storyboards")
+            if not isinstance(batch, list) or not batch:
+                raise LLMError("分镜批次为空，已保留旧分镜")
+            for item in batch:
+                if not isinstance(item, dict) or str(item.get("shot_number")) != str(next_shot):
+                    raise LLMError(f"分镜编号应连续递增，预期第 {next_shot} 镜，已保留旧分镜")
+                provider = state.get("video_provider")
+                duration = str(item.get("duration"))
+                if provider == "zhipu" and (
+                    duration not in {"5", "10"} or len(str(item.get("video_prompt"))) > 512
+                ):
+                    raise LLMError(f"第 {next_shot} 镜不符合智谱时长或提示词限制，已保留旧分镜")
+                if provider == "ark" and duration not in {str(i) for i in range(4, 13)}:
+                    raise LLMError(f"第 {next_shot} 镜超出方舟 4 至 12 秒范围，已保留旧分镜")
+                if provider == "mock" and duration not in {"2", "3", "4", "5"}:
+                    raise LLMError(f"第 {next_shot} 镜超出测试模型时长范围，已保留旧分镜")
+                if duration.isdecimal() and len(duration) <= 4:
+                    prompt = item.get("video_prompt")
+                    if isinstance(prompt, str):
+                        item["video_prompt"] = relative_timecodes(prompt, elapsed, int(duration))
+                    elapsed += int(duration)
+                next_shot += 1
+        result = await tools.execute(name, args)
+        if name.startswith(("save_", "update_")) and result.startswith("错误："):
+            raise LLMError(result)
+        pending.discard(name)
+        return result
+
     messages: list[dict[str, object]] = [
         {"role": "system", "content": state["system_prompt"]},
         {"role": "user", "content": state.get("user_instruction") or "请开始处理。"},
@@ -63,10 +130,22 @@ async def _run_tools(state: AgentState) -> dict[str, object]:
     result = await client.chat_with_tools(
         messages,
         state["tools_def"],
-        tools.execute,
+        execute,
         on_tool=state.get("on_tool"),
         on_token=state.get("on_token"),
     )
+    if pending:
+        raise LLMError("模型未完成保存，已保留原有数据。缺少 " + "、".join(sorted(pending)))
+    if state["agent_type"] == "storyboard_breaker":
+        episode = await state["session"].get(Episode, state["episode_id"])
+        if episode is None:
+            raise LLMError("分集不存在")
+        review = await review_episode(state["session"], episode, generated=True)
+        target = state.get("target_duration")
+        if target and review.seconds != target:
+            raise LLMError(f"分镜总时长 {review.seconds} 秒与目标 {target} 秒不符，已保留旧分镜")
+        if review.blockers:
+            raise LLMError("分镜未通过检查，已保留旧分镜。" + "。".join(review.blockers))
     return {"result_text": result.text}
 
 
@@ -93,6 +172,7 @@ async def run_agent(
     tools_def: list[dict[str, object]],
     user_instruction: str,
     lang: str = "zh",
+    fallbacks: list[TextModelConfig] | None = None,
 ) -> str:
     """运行指定 Agent，返回模型最终文本。
 
@@ -104,6 +184,7 @@ async def run_agent(
         "episode_id": episode_id,
         "drama_id": drama_id,
         "config": config,
+        "fallbacks": fallbacks or [],
         "lang": lang,
         "agent_type": agent_type,
         "user_instruction": user_instruction,
@@ -123,6 +204,10 @@ async def run_agent_stream(
     user_instruction: str,
     emit: Callable[[str, str], Awaitable[None]],
     lang: str = "zh",
+    fallbacks: list[TextModelConfig] | None = None,
+    on_fallback: Callable[[str], Awaitable[None]] | None = None,
+    video_provider: str = "",
+    target_duration: int | None = None,
 ) -> str:
     """带事件推送地运行 Agent。
 
@@ -141,6 +226,10 @@ async def run_agent_stream(
         "episode_id": episode_id,
         "drama_id": drama_id,
         "config": config,
+        "fallbacks": fallbacks or [],
+        "on_fallback": on_fallback,
+        "video_provider": video_provider,
+        "target_duration": target_duration,
         "lang": lang,
         "agent_type": agent_type,
         "user_instruction": user_instruction,

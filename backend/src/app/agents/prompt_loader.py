@@ -28,14 +28,17 @@ _LANG_SUFFIXES = {
 # 代码内置兜底：文件缺失或路径非法时至少让 Agent 能工作（内容精简版）
 _FALLBACK_PROMPTS: dict[str, str] = {
     "script_rewriter": (
-        "你是专业编剧，将小说改编为短剧剧本。调用 read_episode_script 读取原文，"
-        "改写为格式化剧本（场景头 ## S编号 | 内景/外景 · 地点 | 时间；对白 角色名：（表情）台词），"
-        "每场 30-60 秒，不写镜头语言，最后调用 save_script 保存。"
+        "你是资深短剧编剧兼导演，把一句话创意/小说/已有草稿打磨成精品短片剧本。"
+        "调用 read_episode_script 读取原文后，落实精品短片铁律：黄金前3秒强情节开场、"
+        "30秒一反转、钩子结尾（结尾不解决圆满）、情绪拉扯、强设定、短平快；"
+        "动作描写须含场景氛围、光影效果、材质细节与人物情绪递进。"
+        "输出格式化剧本（场景头 ## S编号 | 内景/外景 · 地点 | 时间段；对白 角色名：（表情）台词），"
+        "不写镜头语言，最后调用 save_script 保存。"
     ),
     "extractor": (
         "你是制片助理，从剧本提取角色/场景/道具。先调用 read_script_for_extraction 和三个 "
         "read_existing_* 读取已有数据，去重后分别调用 save_dedup_characters / "
-        "save_dedup_scenes / save_dedup_props 保存。道具宁可少提，通常 0-3 个。"
+        "save_dedup_scenes / save_dedup_props 保存。保留剧情道具及多镜头需固定外观的物件。"
     ),
 }
 

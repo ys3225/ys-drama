@@ -10,10 +10,11 @@ from typing import cast
 from app.adapters.ark_media import ArkMediaAdapter
 from app.adapters.base import MediaAdapter, ProviderError
 from app.adapters.mock_media import MockMediaAdapter
+from app.adapters.zhipu_media import ZhipuMediaAdapter
 
 _REGISTRY: dict[str, MediaAdapter] = {
     adapter.name: adapter
-    for adapter in (ArkMediaAdapter(), MockMediaAdapter())
+    for adapter in (ArkMediaAdapter(), MockMediaAdapter(), ZhipuMediaAdapter())
 }
 """provider 名（小写）→ 适配器实例。"""
 

@@ -18,14 +18,6 @@ const request = axios.create({
   timeout: 30000,
 })
 
-request.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token')
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  return config
-})
-
 request.interceptors.response.use(
   (response) => {
     const body = response.data as ApiResponse<unknown>
@@ -41,10 +33,11 @@ request.interceptors.response.use(
   (error: AxiosError) => {
     const status = error.response?.status
     if (status === 401) {
-      ElMessage.error(t('errors.sessionExpired'))
+      window.dispatchEvent(new Event('studio-expired'))
     } else {
+      const detail = (error.response?.data as { detail?: unknown })?.detail
       ElMessage.error(
-        t('errors.requestFailed', { status: status ?? t('errors.networkError') }),
+        typeof detail === 'string' ? detail : t('errors.requestFailed', { status: status ?? t('errors.networkError') }),
       )
     }
     return Promise.reject(error)

@@ -7,7 +7,7 @@
       将来要多 worker 时应改为扫 sys_task 表（表结构已为此预留 task_id/status）
 
 生命周期：
-    start_workers() 由 FastAPI lifespan 在启动时调用；stop() 在关闭时取消全部 worker。
+    start() 由 FastAPI lifespan 在启动时调用；stop() 在关闭时取消全部 worker。
     通道 worker 懒创建：第一次有任务入队时才起，避免空跑。
 """
 
@@ -104,6 +104,10 @@ class TaskQueue:
         self._kind_by_channel: dict[str, str] = {}
         self._closed = False
 
+    def start(self) -> None:
+        """重新打开已完成关闭的队列，支持同一进程重复进入应用生命周期。"""
+        self._closed = False
+
     @property
     def running(self) -> bool:
         """当前活跃 worker 数（用于健康检查与调试）。"""
@@ -122,9 +126,7 @@ class TaskQueue:
         self._queues[key] = queue
         self._kind_by_channel[key] = kind
         self._workers[key] = [
-            asyncio.create_task(
-                self._worker(key, queue), name=f"task-queue-{key}-{index}"
-            )
+            asyncio.create_task(self._worker(key, queue), name=f"task-queue-{key}-{index}")
             for index in range(concurrency_for(kind))
         ]
         logger.info("task queue channel %s started (concurrency=%d)", key, len(self._workers[key]))
@@ -182,6 +184,7 @@ class TaskQueue:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._workers.clear()
         self._queues.clear()
+        self._kind_by_channel.clear()
         rate_limiter.reset()
         logger.info("task queue stopped (%d workers cancelled)", len(tasks))
 
