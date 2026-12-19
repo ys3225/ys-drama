@@ -106,29 +106,41 @@ const elementLocale = computed(() => (locale.value === 'zh' ? zhCn : en))
         </RouterLink>
 
         <nav class="workspace-nav" aria-label="workspace">
-          <div class="nav-title">{{ t('nav.workspace') }}</div>
-          <div class="workspace-links">
-            <RouterLink to="/" class="nav-item" :class="{ active: route.name === 'drama-detail' || route.name === 'home' }">
-              {{ t('home.title') }}
-            </RouterLink>
-            <RouterLink to="/tasks" class="nav-item" :class="{ active: route.name === 'tasks' }">
-              {{ t('ui.tasks') }}
-            </RouterLink>
-            <RouterLink to="/settings" class="nav-item" :class="{ active: route.name === 'settings' }">
-              {{ t('nav.settings') }}
-            </RouterLink>
-          </div>
+          <section class="nav-section">
+            <div class="nav-title">{{ t('nav.workspace') }}</div>
+            <div class="workspace-links">
+              <RouterLink to="/" class="nav-item" :class="{ active: route.name === 'drama-detail' || route.name === 'home' }">
+                {{ t('home.title') }}
+              </RouterLink>
+              <RouterLink to="/tasks" class="nav-item" :class="{ active: route.name === 'tasks' }">
+                {{ t('ui.tasks') }}
+              </RouterLink>
+            </div>
+          </section>
 
-          <div class="planned-workspaces">
-            <div class="nav-item development-button">{{ t('nav.development') }}</div>
-            <ul class="feature-links">
-              <li><RouterLink to="/settings?tab=configs">{{ t('settings.configTab') }}</RouterLink></li>
-              <li><RouterLink to="/assets-library">{{ t('feature.assetTitle') }}</RouterLink></li>
-              <li><RouterLink to="/exports">{{ t('feature.exportTitle') }}</RouterLink></li>
-              <li><RouterLink to="/voiceover">{{ t('feature.voiceTitle') }}</RouterLink></li>
-              <li><RouterLink to="/settings?tab=storage">{{ t('feature.storageTab') }}</RouterLink></li>
-            </ul>
-          </div>
+          <section class="nav-section">
+            <div class="nav-title">{{ t('nav.resources') }}</div>
+            <div class="workspace-links">
+              <RouterLink to="/assets-library" class="nav-item" :class="{ active: route.name === 'assets-library' }">
+                {{ t('feature.assetTitle') }}
+              </RouterLink>
+              <RouterLink to="/voiceover" class="nav-item" :class="{ active: route.name === 'voiceover' }">
+                {{ t('feature.voiceTitle') }}
+              </RouterLink>
+              <RouterLink to="/exports" class="nav-item" :class="{ active: route.name === 'exports' }">
+                {{ t('feature.exportTitle') }}
+              </RouterLink>
+            </div>
+          </section>
+
+          <section class="nav-section">
+            <div class="nav-title">{{ t('nav.system') }}</div>
+            <div class="workspace-links">
+              <RouterLink to="/settings" class="nav-item" :class="{ active: route.name === 'settings' }">
+                {{ t('nav.settings') }}
+              </RouterLink>
+            </div>
+          </section>
         </nav>
 
         <div class="sidebar-bottom">

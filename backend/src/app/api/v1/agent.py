@@ -22,8 +22,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agents.graphs import run_agent_stream
+from app.agents.specs import AgentValidationError
 from app.agents.tools.agent_tools import (
     EXTRACTOR_TOOLS,
+    PROMPT_GENERATOR_TOOLS,
     SCRIPT_REWRITER_TOOLS,
     STORYBOARD_TOOLS,
 )
@@ -65,6 +67,16 @@ class BreakStoryboardsIn(BaseModel):
         default=None, description="可选：把视频模型能力告知 Agent，便于控制单段时长"
     )
     content_lang: str = "zh"
+
+
+class GeneratePromptsIn(BaseModel):
+    episode_id: int
+    config_id: int | None = None
+    content_lang: str = "zh"
+    instruction: str | None = Field(
+        default=None,
+        description="指定要生成提示词的角色/造型卡/场景/道具/分镜 id 与额外要求；留空则处理全部",
+    )
 
 
 def _sse(event: str, data: str) -> str:
@@ -128,7 +140,12 @@ async def _stream_agent(
                 )
                 await session.commit()
                 await emit("done", text)
-            except (ConfigNotFoundError, LLMError, ScriptConflictError) as exc:
+            except (
+                AgentValidationError,
+                ConfigNotFoundError,
+                LLMError,
+                ScriptConflictError,
+            ) as exc:
                 await session.rollback()
                 await emit("error", str(exc))
             except (httpx.TimeoutException, TimeoutError):
@@ -272,5 +289,38 @@ async def break_storyboards(
         tools_def=STORYBOARD_TOOLS,
         video_provider=video.provider if video else "",
         target_duration=payload.target_duration,
+        user_instruction=instruction,
+    )
+
+
+@router.post("/generate-prompts")
+async def generate_prompts(
+    session: SessionDep, payload: GeneratePromptsIn
+) -> StreamingResponse:
+    """为角色（含造型卡）/场景/道具生成最终生图提示词，并可按需更新分镜视频提示词。
+
+    通过指令里的 id 精确指定本次要处理的对象；未指定时由 Agent 读取全部关联资产。
+    """
+    ep = await session.get(Episode, payload.episode_id)
+    if ep is None or ep.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="分集不存在")
+
+    base_instruction = (
+        "请读取当前分集的角色、场景、道具与已有分镜，为需要出图的对象逐项生成最终提示词并保存。"
+        "角色默认造型调用 save_character_final_prompt；角色造型卡调用 "
+        "save_character_styling_final_prompt；场景调用 save_scene_final_prompt；"
+        "道具调用 save_prop_final_prompt。需要更新视频提示词时调用 update_storyboard，"
+        "只传 storyboard_id 和 video_prompt。必须实际调用保存工具。"
+    )
+    instruction = base_instruction
+    if payload.instruction and payload.instruction.strip():
+        instruction = f"{payload.instruction.strip()}\n\n{base_instruction}"
+
+    return await _stream_agent(
+        episode_id=payload.episode_id,
+        config_id=payload.config_id,
+        content_lang=payload.content_lang,
+        agent_type="prompt_generator",
+        tools_def=PROMPT_GENERATOR_TOOLS,
         user_instruction=instruction,
     )

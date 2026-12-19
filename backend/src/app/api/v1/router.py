@@ -14,6 +14,7 @@ from app.api.v1 import (
     settings,
     storyboards,
     tasks,
+    workflows,
 )
 
 router = APIRouter()
@@ -22,6 +23,7 @@ router.include_router(dramas.router)
 router.include_router(episodes.router)
 router.include_router(settings.router)
 router.include_router(agent.router)
+router.include_router(workflows.router)
 router.include_router(tasks.router)
 router.include_router(assets.router)
 router.include_router(storyboards.router)

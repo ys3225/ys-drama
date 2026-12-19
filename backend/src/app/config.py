@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     SQLITE_PATH: str = "../data/ai-drama.sqlite3"
     STORAGE_PATH: str = "../data/static"
     WORKSPACE_PATH: str = "workspace"
+    CHECKPOINT_PATH: str = "../data/workflow-checkpoints.sqlite3"
+    """LangGraph 工作流 checkpoint 文件（人工闸门暂停/恢复用，与业务库分开）。"""
 
     # 单工作室部署。开发模式仅限本机，Compose 强制生产模式。
     APP_ENV: Literal["development", "production"] = "development"

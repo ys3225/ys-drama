@@ -19,6 +19,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "imageio-ffmpeg>=0.5",
     "edge-tts>=7.0",
+    "langgraph-checkpoint-sqlite>=3.0",
 ]
 
 [project.optional-dependencies]

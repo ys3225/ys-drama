@@ -29,7 +29,8 @@ from app.models.asset import (
     StoryboardProp,
 )
 from app.models.base import utcnow
-from app.models.drama import Episode
+from app.models.config import StylePreset
+from app.models.drama import Drama, Episode
 from app.repositories.asset import CharacterRepository, PropRepository, SceneRepository
 from app.services.continuity import script_scenes
 from app.services.script_versions import save_script_version
@@ -95,10 +96,18 @@ def normalize_location(raw: str) -> str:
 class AgentTools:
     """一次 Agent 运行的工具集合，绑定到具体 session 与剧集上下文。"""
 
-    def __init__(self, session: AsyncSession, episode_id: int, drama_id: int) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        episode_id: int,
+        drama_id: int,
+        *,
+        agent_type: str = "",
+    ) -> None:
         self.session = session
         self.episode_id = episode_id
         self.drama_id = drama_id
+        self.agent_type = agent_type
 
     # ---- 读工具 ----
     async def read_episode_script(self, args: dict[str, Any]) -> str:
@@ -404,6 +413,43 @@ class AgentTools:
             .all()
         )
 
+        existing_payload: list[dict[str, Any]] = []
+        for board in existing:
+            item: dict[str, Any] = {
+                "storyboard_id": board.id,
+                "shot_number": board.storyboard_number,
+                "title": board.title,
+                "duration": board.duration,
+            }
+            if self.agent_type == "prompt_generator":
+                item.update(
+                    {
+                        "description": board.description,
+                        "result": board.result,
+                        "atmosphere": board.atmosphere,
+                        "image_prompt": board.image_prompt,
+                        "video_prompt": board.video_prompt,
+                        "scene_id": board.scene_id,
+                        "location": board.location,
+                        "time": board.time,
+                        "character_ids": list(
+                            await self.session.scalars(
+                                select(StoryboardCharacter.character_id).where(
+                                    StoryboardCharacter.storyboard_id == board.id
+                                )
+                            )
+                        ),
+                        "prop_ids": list(
+                            await self.session.scalars(
+                                select(StoryboardProp.prop_id).where(
+                                    StoryboardProp.storyboard_id == board.id
+                                )
+                            )
+                        ),
+                    }
+                )
+            existing_payload.append(item)
+
         payload = {
             "script": script,
             "script_scenes": script_scenes(script),
@@ -432,15 +478,7 @@ class AgentTools:
                 {"id": p.id, "name": p.name, "type": p.type, "description": p.description}
                 for p in props
             ],
-            "existing_storyboards": [
-                {
-                    "storyboard_id": b.id,
-                    "shot_number": b.storyboard_number,
-                    "title": b.title,
-                    "duration": b.duration,
-                }
-                for b in existing
-            ],
+            "existing_storyboards": existing_payload,
         }
         return json.dumps(payload, ensure_ascii=False)
 
@@ -655,6 +693,189 @@ class AgentTools:
                 continue
             self.session.add(StoryboardProp(storyboard_id=board.id, prop_id=pid))
 
+    # ---- 提示词生成工具（prompt_generator）----
+    async def _style_prompt(self) -> str:
+        """读取剧集所选视觉风格的提示词前缀；未配置时返回空串。"""
+        drama = await self.session.get(Drama, self.drama_id)
+        if drama is None or not drama.style:
+            return ""
+        preset = await self.session.scalar(
+            select(StylePreset).where(StylePreset.value == drama.style)
+        )
+        return (preset.prompt or "").strip() if preset is not None else ""
+
+    @staticmethod
+    def _inject_style(style: str, prompt: str) -> str:
+        """把项目视觉风格注入最终提示词最前方；已包含风格前缀时不重复拼接。"""
+        text = prompt.strip()
+        if not style or text.startswith(style):
+            return text
+        return f"{style}\n{text}"
+
+    async def read_characters(self, args: dict[str, Any]) -> str:
+        """读取当前分集相关角色（含造型卡），供生成角色最终生图提示词。"""
+        chars = await CharacterRepository(self.session).list(drama_id=self.drama_id, limit=500)
+        linked = set(
+            await self.session.scalars(
+                select(EpisodeCharacter.character_id).where(
+                    EpisodeCharacter.episode_id == self.episode_id
+                )
+            )
+        )
+        filtered = [c for c in chars if c.id in linked] or chars
+        wanted = set(_as_id_list(args.get("character_ids")))
+        if wanted:
+            filtered = [c for c in filtered if c.id in wanted]
+        styling_rows = (
+            list(
+                await self.session.scalars(
+                    select(CharacterStyling)
+                    .where(
+                        CharacterStyling.character_id.in_([c.id for c in filtered]),
+                        CharacterStyling.deleted_at.is_(None),
+                    )
+                    .order_by(CharacterStyling.sort_order, CharacterStyling.id)
+                )
+            )
+            if filtered
+            else []
+        )
+        stylings_by_char: dict[int, list[dict[str, Any]]] = {}
+        for styling in styling_rows:
+            stylings_by_char.setdefault(styling.character_id, []).append(
+                {
+                    "styling_id": styling.id,
+                    "name": styling.name,
+                    "styling": styling.styling,
+                    "final_prompt": styling.final_prompt,
+                }
+            )
+        items = [
+            {
+                "id": c.id,
+                "name": c.name,
+                "role": c.role,
+                "appearance": c.appearance,
+                "styling": c.styling,
+                "personality": c.personality,
+                "final_prompt": c.final_prompt,
+                "linked_to_episode": c.id in linked,
+                "stylings": stylings_by_char.get(c.id, []),
+            }
+            for c in filtered
+        ]
+        return json.dumps(items, ensure_ascii=False)
+
+    async def read_scenes(self, args: dict[str, Any]) -> str:
+        """读取当前分集相关场景，供生成场景最终生图提示词。"""
+        scenes = await SceneRepository(self.session).list(drama_id=self.drama_id, limit=500)
+        linked = set(
+            await self.session.scalars(
+                select(EpisodeScene.scene_id).where(EpisodeScene.episode_id == self.episode_id)
+            )
+        )
+        filtered = [
+            s for s in scenes if s.id in linked or s.episode_id == self.episode_id
+        ] or scenes
+        wanted = set(_as_id_list(args.get("scene_ids")))
+        if wanted:
+            filtered = [s for s in filtered if s.id in wanted]
+        items = [
+            {
+                "id": s.id,
+                "location": s.location,
+                "time": s.time,
+                "prompt": s.prompt,
+                "lighting": s.lighting,
+                "final_prompt": s.final_prompt,
+                "linked_to_episode": s.id in linked,
+            }
+            for s in filtered
+        ]
+        return json.dumps(items, ensure_ascii=False)
+
+    async def read_props(self, args: dict[str, Any]) -> str:
+        """读取当前分集相关道具，供生成道具最终生图提示词。"""
+        props = await PropRepository(self.session).list(drama_id=self.drama_id, limit=1000)
+        linked = set(
+            await self.session.scalars(
+                select(EpisodeProp.prop_id).where(EpisodeProp.episode_id == self.episode_id)
+            )
+        )
+        filtered = [p for p in props if p.id in linked] or props
+        wanted = set(_as_id_list(args.get("prop_ids")))
+        if wanted:
+            filtered = [p for p in filtered if p.id in wanted]
+        items = [
+            {
+                "id": p.id,
+                "name": p.name,
+                "type": p.type,
+                "description": p.description,
+                "prompt": p.prompt,
+                "final_prompt": p.final_prompt,
+                "linked_to_episode": p.id in linked,
+            }
+            for p in filtered
+        ]
+        return json.dumps(items, ensure_ascii=False)
+
+    async def save_character_final_prompt(self, args: dict[str, Any]) -> str:
+        """保存角色默认主造型的最终提示词（自动注入项目视觉风格）。"""
+        character_id = _as_int(args.get("character_id"))
+        prompt = str(args.get("prompt") or args.get("final_prompt") or "").strip()
+        if character_id is None or not prompt:
+            return "错误：需要提供 character_id 与非空 prompt"
+        character = await self.session.get(Character, character_id)
+        if character is None or character.deleted_at or character.drama_id != self.drama_id:
+            return "错误：角色不存在或不属于当前剧集"
+        final = self._inject_style(await self._style_prompt(), prompt)
+        character.final_prompt = final
+        await self.session.flush()
+        return f"角色「{character.name}」最终提示词已保存（{len(final)} 字）"
+
+    async def save_character_styling_final_prompt(self, args: dict[str, Any]) -> str:
+        """保存角色特定造型卡的最终提示词（自动注入项目视觉风格）。"""
+        styling_id = _as_int(args.get("styling_id"))
+        prompt = str(args.get("prompt") or args.get("final_prompt") or "").strip()
+        if styling_id is None or not prompt:
+            return "错误：需要提供 styling_id 与非空 prompt"
+        styling = await self.session.get(CharacterStyling, styling_id)
+        if styling is None or styling.deleted_at or styling.drama_id != self.drama_id:
+            return "错误：造型卡不存在或不属于当前剧集"
+        final = self._inject_style(await self._style_prompt(), prompt)
+        styling.final_prompt = final
+        await self.session.flush()
+        return f"造型卡「{styling.name}」最终提示词已保存（{len(final)} 字）"
+
+    async def save_scene_final_prompt(self, args: dict[str, Any]) -> str:
+        """保存场景最终提示词（自动注入项目视觉风格）。"""
+        scene_id = _as_int(args.get("scene_id"))
+        prompt = str(args.get("prompt") or args.get("final_prompt") or "").strip()
+        if scene_id is None or not prompt:
+            return "错误：需要提供 scene_id 与非空 prompt"
+        scene = await self.session.get(Scene, scene_id)
+        if scene is None or scene.deleted_at or scene.drama_id != self.drama_id:
+            return "错误：场景不存在或不属于当前剧集"
+        final = self._inject_style(await self._style_prompt(), prompt)
+        scene.final_prompt = final
+        await self.session.flush()
+        return f"场景「{scene.location}」最终提示词已保存（{len(final)} 字）"
+
+    async def save_prop_final_prompt(self, args: dict[str, Any]) -> str:
+        """保存道具最终提示词（自动注入项目视觉风格）。"""
+        prop_id = _as_int(args.get("prop_id"))
+        prompt = str(args.get("prompt") or args.get("final_prompt") or "").strip()
+        if prop_id is None or not prompt:
+            return "错误：需要提供 prop_id 与非空 prompt"
+        prop = await self.session.get(Prop, prop_id)
+        if prop is None or prop.deleted_at or prop.drama_id != self.drama_id:
+            return "错误：道具不存在或不属于当前剧集"
+        final = self._inject_style(await self._style_prompt(), prompt)
+        prop.final_prompt = final
+        await self.session.flush()
+        return f"道具「{prop.name}」最终提示词已保存（{len(final)} 字）"
+
     # ---- 通用 ----
     @staticmethod
     def _extract_list(args: dict[str, Any], key: str) -> list[dict[str, Any]]:
@@ -693,6 +914,13 @@ class AgentTools:
             "read_storyboard_context": self.read_storyboard_context,
             "save_storyboards": self.save_storyboards,
             "update_storyboard": self.update_storyboard,
+            "read_characters": self.read_characters,
+            "read_scenes": self.read_scenes,
+            "read_props": self.read_props,
+            "save_character_final_prompt": self.save_character_final_prompt,
+            "save_character_styling_final_prompt": self.save_character_styling_final_prompt,
+            "save_scene_final_prompt": self.save_scene_final_prompt,
+            "save_prop_final_prompt": self.save_prop_final_prompt,
         }
         handler = handlers.get(name)
         if handler is None:
@@ -899,5 +1127,92 @@ STORYBOARD_TOOLS: list[dict[str, object]] = [
             **_STORYBOARD_ITEM["properties"],
         },
         [],
+    ),
+]
+
+_PROMPT_FIELD = {
+    "type": "string",
+    "description": "完整的最终提示词正文（不含项目视觉风格词，工具会自动注入）",
+}
+
+PROMPT_GENERATOR_TOOLS: list[dict[str, object]] = [
+    _tool(
+        "read_characters",
+        "读取当前分集相关角色（含造型卡列表与已有最终提示词）。",
+        {
+            "character_ids": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "可选：只读取指定角色 id",
+            }
+        },
+        [],
+    ),
+    _tool(
+        "read_scenes",
+        "读取当前分集相关场景（含已有最终提示词）。",
+        {
+            "scene_ids": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "可选：只读取指定场景 id",
+            }
+        },
+        [],
+    ),
+    _tool(
+        "read_props",
+        "读取当前分集相关道具（含已有最终提示词）。",
+        {
+            "prop_ids": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "可选：只读取指定道具 id",
+            }
+        },
+        [],
+    ),
+    _tool(
+        "read_storyboard_context",
+        "读取分镜上下文；本流程会返回每个分镜的台词描述、氛围与绑定的场景/角色/道具。",
+        {},
+        [],
+    ),
+    _tool(
+        "update_storyboard",
+        "更新单个分镜的提示词字段（视频提示词只传 storyboard_id 与 video_prompt）。",
+        {
+            "storyboard_id": {"type": "integer", "description": "分镜 id"},
+            "shot_number": {"type": "integer", "description": "段落序号，可用它代替 storyboard_id"},
+            "video_prompt": {
+                "type": "string",
+                "description": "按 3 秒一段换行的视频提示词，用 @角色名/@场景名 引用",
+            },
+        },
+        [],
+    ),
+    _tool(
+        "save_character_final_prompt",
+        "保存角色默认主造型的最终生图提示词（自动注入项目视觉风格）。",
+        {"character_id": {"type": "integer", "description": "角色 id"}, "prompt": _PROMPT_FIELD},
+        ["character_id", "prompt"],
+    ),
+    _tool(
+        "save_character_styling_final_prompt",
+        "保存角色特定造型卡的最终生图提示词（自动注入项目视觉风格）。",
+        {"styling_id": {"type": "integer", "description": "造型卡 id"}, "prompt": _PROMPT_FIELD},
+        ["styling_id", "prompt"],
+    ),
+    _tool(
+        "save_scene_final_prompt",
+        "保存场景最终生图提示词（必须是无人物的空镜，自动注入项目视觉风格）。",
+        {"scene_id": {"type": "integer", "description": "场景 id"}, "prompt": _PROMPT_FIELD},
+        ["scene_id", "prompt"],
+    ),
+    _tool(
+        "save_prop_final_prompt",
+        "保存道具最终生图提示词（白底单品，自动注入项目视觉风格）。",
+        {"prop_id": {"type": "integer", "description": "道具 id"}, "prompt": _PROMPT_FIELD},
+        ["prop_id", "prompt"],
     ),
 ]

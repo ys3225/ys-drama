@@ -6,6 +6,13 @@ import { i18n } from '@/locales'
 const t = (key: string, named?: Record<string, unknown>): string =>
   named ? i18n.global.t(key, named) : i18n.global.t(key)
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    /** 失败时不弹全局错误提示，由调用方自行处理（如探测尚未启动的工作流） */
+    silent?: boolean
+  }
+}
+
 // 后端统一响应结构 { code, message, data }
 export interface ApiResponse<T> {
   code: number
@@ -23,7 +30,7 @@ request.interceptors.response.use(
     const body = response.data as ApiResponse<unknown>
     if (body && typeof body === 'object' && 'code' in body) {
       if (body.code !== 0) {
-        ElMessage.error(body.message || t('common.failed'))
+        if (!response.config.silent) ElMessage.error(body.message || t('common.failed'))
         return Promise.reject(new Error(body.message))
       }
       return body.data
@@ -34,7 +41,7 @@ request.interceptors.response.use(
     const status = error.response?.status
     if (status === 401) {
       window.dispatchEvent(new Event('studio-expired'))
-    } else {
+    } else if (!error.config?.silent) {
       const detail = (error.response?.data as { detail?: unknown })?.detail
       ElMessage.error(
         typeof detail === 'string' ? detail : t('errors.requestFailed', { status: status ?? t('errors.networkError') }),

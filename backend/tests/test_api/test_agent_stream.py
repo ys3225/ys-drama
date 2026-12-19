@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.v1 import agent
 from app.core.security import encrypt_secret
+from app.models.asset import Character, Scene
 from app.models.config import AIServiceConfig
 from app.models.drama import Drama, Episode
 from app.services import llm_client
@@ -270,3 +271,86 @@ async def test_flash_reminds_once_after_read_only(
     ])
     res = await client.post("/api/v1/agent/break-storyboards", json={"episode_id": 1})
     assert not prepared and "缺少 save_storyboards" in res.text
+
+
+async def test_generate_prompts_stream_saves_final_prompts(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    prepared: list[dict],
+) -> None:
+    """prompt_generator 新端点：通过 SSE 跑图，保存角色/场景最终提示词。"""
+    async with session_factory() as session:
+        character = Character(drama_id=1, name="小花", appearance="短发少女")
+        scene = Scene(
+            drama_id=1, episode_id=1, location="厨房", time="夜", prompt="老式厨房"
+        )
+        session.add_all([character, scene])
+        await session.commit()
+        character_id, scene_id = character.id, scene.id
+
+    prepared.extend(
+        [
+            {
+                "tool_calls": [
+                    {
+                        "id": "1",
+                        "type": "function",
+                        "function": {
+                            "name": "save_character_final_prompt",
+                            "arguments": json.dumps(
+                                {"character_id": character_id, "prompt": "正面半身定妆照"}
+                            ),
+                        },
+                    },
+                    {
+                        "id": "2",
+                        "type": "function",
+                        "function": {
+                            "name": "save_scene_final_prompt",
+                            "arguments": json.dumps(
+                                {"scene_id": scene_id, "prompt": "无人厨房空镜"}
+                            ),
+                        },
+                    },
+                ]
+            },
+            {"content": "提示词已生成"},
+        ]
+    )
+    response = await client.post(
+        "/api/v1/agent/generate-prompts",
+        json={"episode_id": 1, "instruction": f"角色 {character_id}、场景 {scene_id}"},
+    )
+    assert "event: done\ndata: 提示词已生成" in response.text, response.text
+    assert not prepared
+
+    async with session_factory() as session:
+        saved_char = await session.get(Character, character_id)
+        saved_scene = await session.get(Scene, scene_id)
+        assert saved_char is not None and saved_char.final_prompt == "正面半身定妆照"
+        assert saved_scene is not None and saved_scene.final_prompt == "无人厨房空镜"
+
+
+async def test_generate_prompts_without_save_rolls_back(
+    client: AsyncClient, prepared: list[dict]
+) -> None:
+    """只读不存时校验节点拦截，不返回 done。"""
+    prepared.extend(
+        [
+            {
+                "tool_calls": [
+                    {
+                        "id": "read",
+                        "type": "function",
+                        "function": {"name": "read_characters", "arguments": "{}"},
+                    }
+                ]
+            },
+            {"content": "口头生成完毕"},
+        ]
+    )
+    response = await client.post(
+        "/api/v1/agent/generate-prompts", json={"episode_id": 1}
+    )
+    assert "模型未保存任何提示词" in response.text
+    assert "event: done" not in response.text

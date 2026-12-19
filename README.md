@@ -131,6 +131,19 @@ uv run --frozen --all-extras python scripts/smoke_compose.py
 带首帧（图生视频）时 `ratio` 会被强制为 `adaptive`——这是 2.x 文档的硬约束，
 传 16:9 会被 `InvalidParameter.TaskTypeConstraint` 拒掉。
 
+## Agent 架构与人工闸门工作流
+
+- 四个 Agent 规格集中在 `backend/src/app/agents/specs.py`：`script_rewriter` / `extractor` / `storyboard_breaker` / `prompt_generator`，各自拥有独立的工具白名单与校验器。`graphs.py` 为每个 Agent 编译 `load_prompt → run_tools → validate → END`；LangGraph state 只保留可序列化字段，数据库会话/模型配置/SSE 回调通过运行时闭包注入。
+- `prompt_generator` 已接入 `POST /api/v1/agent/generate-prompts`（`episode_id`、可选 `instruction` / `config_id` / `content_lang`）。保存角色、造型卡、场景、道具的最终提示词时，工具会自动把剧集所选视觉风格注入最前方。
+- 一集的人工闸门工作流（LangGraph `interrupt` + SQLite checkpointer）：
+  - `POST /api/v1/workflows/episodes/{episode_id}/start` 启动，自动跑完当前阶段并停在审批节点；
+  - `POST /api/v1/workflows/episodes/{episode_id}/resume`，`{"action": "approve" | "reject", "feedback": "..."}`：`approve` 推进下一阶段，`reject` 附带修改意见退回同一阶段重做（同一阶段最多连续退回 3 次）；
+  - `POST /api/v1/workflows/episodes/{episode_id}/retry` 重试失败的阶段（仅当检查点存在失败任务时可用）；
+  - `GET /api/v1/workflows/episodes/{episode_id}` 查看当前状态与待审批载荷；阶段执行失败时返回 `status: "failed"`、失败阶段 `stage` 与 `error`，不会误报完成。
+  - 闸门依次为：剧本定稿 → 资产确认 → 分镜定稿。生视频与合成导出仍由 `sys_task` 任务队列负责，不在工作流图内执行；任一阶段模型报错或校验失败都在当前阶段被拦截，不会推进到下一闸门或完成态。
+- 前端工作台已接入闸门 UI：分集顶部「AI 工作流」条可启动/重跑并显示待审批阶段，审批弹窗展示剧本预览、资产清单、分镜表与规则警告；`approve` 自动进入下一阶段并切换对应面板，`reject` 必须填写修改意见后重做当前阶段；刷新页面仍停在闸门时会自动恢复审批卡片；阶段失败时流程条显示失败阶段与原因，并提供「重试该阶段」。
+- checkpoint 默认写入 `../data/workflow-checkpoints.sqlite3`，可用 `CHECKPOINT_PATH` 覆盖；服务重启后可继续审批。
+
 ## 开发规范
 
 - **类型注解**：所有函数签名必须带类型注解与 docstring（Args/Returns/Raises）
