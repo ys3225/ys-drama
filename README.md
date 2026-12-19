@@ -10,6 +10,18 @@
 
 完整方案与实施路线见 [PLAN.md](./PLAN.md)。
 
+## 界面预览
+
+![分镜定稿人工审批闸门](docs/screenshots/workflow-gate.png)
+
+| 剧集库 | 剧本改写 |
+| --- | --- |
+| ![剧集库](docs/screenshots/home.png) | ![剧本改写](docs/screenshots/studio-script.png) |
+
+| 资产制作 | 分镜拆解 |
+| --- | --- |
+| ![资产制作](docs/screenshots/studio-assets.png) | ![分镜拆解](docs/screenshots/studio-storyboard.png) |
+
 ## 获取代码
 
 ```powershell
