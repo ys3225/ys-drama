@@ -98,3 +98,18 @@ class Asset(Base, TimestampMixin, SoftDeleteMixin):
     view_count: Mapped[int | None] = mapped_column("view_count", Integer, default=0)
     details: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     """生成元信息：provider/model/校验和/探测工具/是否占位素材。"""
+    video_type: Mapped[str | None] = mapped_column(
+        "video_type", String, nullable=True, default="internal"
+    )
+    """视频来源类型：internal 站内生成 / imported 外部导入 / composed 系统合成。"""
+    source_platform: Mapped[str | None] = mapped_column(
+        "source_platform", String, nullable=True
+    )
+    """外部来源平台（如 jimeng / manual_upload），仅 imported 有值。"""
+    source_ref: Mapped[str | None] = mapped_column("source_ref", String, nullable=True)
+    """外部来源引用（平台任务 ID 等），用于同一来源的幂等与版本追踪。"""
+    checksum_sha256: Mapped[str | None] = mapped_column(
+        "checksum_sha256", String, nullable=True
+    )
+    version: Mapped[int | None] = mapped_column("version", Integer, nullable=True, default=1)
+    imported_at: Mapped[str | None] = mapped_column("imported_at", String, nullable=True)

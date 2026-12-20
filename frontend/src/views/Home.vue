@@ -5,9 +5,10 @@ import {
   ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElMessage, ElMessageBox,
   ElPagination, ElRadioButton, ElRadioGroup, ElSelect, ElOption, ElIcon,
 } from 'element-plus'
-import { Plus, Delete, Search, Film, Clock, Right } from '@element-plus/icons-vue'
+import { Plus, Delete, Search, Film, Clock, Right, Upload } from '@element-plus/icons-vue'
 import { useI18n } from '@/composables/useI18n'
 import { useDramaStore } from '@/stores/drama'
+import ImportDialog from '@/components/ImportDialog.vue'
 
 const { t, locale } = useI18n()
 const router = useRouter()
@@ -17,6 +18,10 @@ const saving = ref(false)
 const failed = ref(false)
 const newTitle = ref('')
 const aspectRatio = ref('16:9')
+const importOpen = ref(false)
+async function onImported(): Promise<void> {
+  await store.loadDramas(1)
+}
 
 const recent = computed(() => !store.query && store.sort === 'recent' && store.page === 1
   ? store.dramas[0] : undefined)
@@ -99,8 +104,10 @@ async function removeDrama(id: number): Promise<void> {
         <el-option value="id" :label="t('ui.added')" />
         <el-option value="title" :label="t('ui.byTitle')" />
       </el-select>
+      <el-button :icon="Upload" @click="importOpen = true">{{ t('import.entry') }}</el-button>
       <el-button type="primary" :icon="Plus" @click="creating = true">{{ t('home.new') }}</el-button>
     </header>
+    <ImportDialog v-model="importOpen" @imported="onImported" />
     <el-dialog v-model="creating" :title="t('home.new')" width="min(420px, 94vw)" :close-on-click-modal="false"
       :show-close="!saving" :close-on-press-escape="!saving" @open="failed = false">
       <p v-if="failed" class="failure" role="alert">{{ t('ui.createFailed') }}</p>

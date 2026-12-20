@@ -5,9 +5,10 @@ import {
   ElButton, ElCard, ElDialog, ElForm, ElFormItem, ElInput, ElMessage, ElMessageBox,
 } from 'element-plus'
 import { imageOptions } from '@/api/shotVersions'
-import { ArrowLeft, Plus, Delete } from '@element-plus/icons-vue'
+import { ArrowLeft, Plus, Delete, Upload } from '@element-plus/icons-vue'
 import { useI18n } from '@/composables/useI18n'
 import { useDramaStore } from '@/stores/drama'
+import ImportDialog from '@/components/ImportDialog.vue'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -18,6 +19,10 @@ const creating = ref(false)
 const saving = ref(false)
 const failed = ref(false)
 const newEpisodeTitle = ref('')
+const importOpen = ref(false)
+async function onImported(): Promise<void> {
+  await load()
+}
 
 const coverOpen = ref(false)
 const choices = ref<Awaited<ReturnType<typeof imageOptions>>>([])
@@ -105,10 +110,12 @@ async function removeEpisode(id: number): Promise<void> {
         <p class="page-subtitle">{{ store.currentDrama?.description }}</p>
       </div>
       <div class="line">
+      <el-button :disabled="loading || unavailable || saving" :icon="Upload" @click="importOpen = true">{{ t('import.entryDrama') }}</el-button>
       <el-button :disabled="loading || unavailable || saving" @click="selectCover">{{ t('ui.cover') }}</el-button>
       <el-button type="primary" :disabled="loading || unavailable || saving" :icon="Plus" @click="creating = true">{{ t('detail.newEpisode') }}</el-button>
       </div>
     </header>
+    <ImportDialog v-model="importOpen" :preset-drama-id="dramaId" @imported="onImported" />
     <el-dialog v-model="coverOpen" :title="t('ui.cover')" width="840px">
       <p>{{ t('ui.pick') }}</p>
       <div class="covers">

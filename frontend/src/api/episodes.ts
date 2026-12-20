@@ -15,6 +15,7 @@ export interface Episode {
   image_config_id: number | null
   video_config_id: number | null
   resolution: string | null
+  video_stale?: boolean
   created_at: string
   updated_at: string
 }

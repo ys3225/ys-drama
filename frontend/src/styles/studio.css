@@ -35,3 +35,7 @@
   .workflow-bar { padding: 8px 14px; flex-wrap: wrap; }
   .workflow-bar__actions { margin-left: auto; }
 }
+
+.stale-banner { margin: 10px 28px 0; padding: 8px 14px; border-radius: 10px; font-size: 13px;
+  color: var(--el-color-warning); background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--el-color-warning) 35%, transparent); }

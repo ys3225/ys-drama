@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Integer, String
+from sqlalchemy import Boolean, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, SoftDeleteMixin, TimestampMixin
@@ -47,6 +47,8 @@ class Episode(Base, TimestampMixin, SoftDeleteMixin):
     image_config_id: Mapped[int | None] = mapped_column("image_config_id", Integer, nullable=True)
     video_config_id: Mapped[int | None] = mapped_column("video_config_id", Integer, nullable=True)
     resolution: Mapped[str | None] = mapped_column(String, default="720p")
+    video_stale: Mapped[bool] = mapped_column("video_stale", Boolean, nullable=False, default=False)
+    """剧本或分镜视频已更新但尚未重新合成；旧成片仍保留可看。"""
 
 
 class EpisodeSnapshot(Base, TimestampMixin):

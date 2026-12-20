@@ -789,6 +789,7 @@ def _save_result(
     if not result.preview:
         episode.video_url = result.url
         episode.status = "composed"
+        episode.video_stale = False
         episode.duration = round(result.duration)
 
 

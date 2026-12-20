@@ -19,6 +19,13 @@ COLUMN_PATCHES: tuple[tuple[str, str, str], ...] = (
     ("storyboards", "script_scene", "INTEGER"),
     ("assets", "details", "JSON"),
     ("sys_task", "poll_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("assets", "video_type", "VARCHAR DEFAULT 'internal'"),
+    ("assets", "source_platform", "VARCHAR"),
+    ("assets", "source_ref", "VARCHAR"),
+    ("assets", "checksum_sha256", "VARCHAR"),
+    ("assets", "version", "INTEGER DEFAULT 1"),
+    ("assets", "imported_at", "VARCHAR"),
+    ("episodes", "video_stale", "BOOLEAN NOT NULL DEFAULT 0"),
 )
 
 
@@ -51,6 +58,28 @@ async def apply_column_patches(conn: AsyncConnection) -> list[str]:
         text("""
         CREATE UNIQUE INDEX IF NOT EXISTS uq_active_default
         ON ai_service_configs(service_type) WHERE is_default = 1 AND is_active = 1
+    """)
+    )
+    # 旧素材的校验和原本只存在 details JSON 里，回填到独立列供导入去重查询。
+    await conn.execute(
+        text("""
+        UPDATE assets
+           SET checksum_sha256 = json_extract(details, '$.checksum_sha256')
+         WHERE checksum_sha256 IS NULL
+           AND details IS NOT NULL
+           AND json_valid(details)
+    """)
+    )
+    await conn.execute(
+        text("""
+        CREATE INDEX IF NOT EXISTS ix_assets_checksum_sha256 ON assets(checksum_sha256)
+    """)
+    )
+    await conn.execute(
+        text("""
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_asset_source_ref_version
+        ON assets(source_platform, source_ref, checksum_sha256)
+        WHERE source_ref IS NOT NULL AND checksum_sha256 IS NOT NULL
     """)
     )
     return applied

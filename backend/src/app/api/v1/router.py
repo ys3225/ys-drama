@@ -11,6 +11,7 @@ from app.api.v1 import (
     dramas,
     episodes,
     health,
+    imports,
     settings,
     storyboards,
     tasks,
@@ -27,4 +28,5 @@ router.include_router(workflows.router)
 router.include_router(tasks.router)
 router.include_router(assets.router)
 router.include_router(storyboards.router)
+router.include_router(imports.router)
 router.include_router(compose.router)

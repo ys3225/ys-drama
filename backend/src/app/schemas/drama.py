@@ -90,5 +90,6 @@ class EpisodeOut(ORMModel):
     resolution: str | None = None
     image_config_id: int | None = None
     video_config_id: int | None = None
+    video_stale: bool = False
     created_at: str
     updated_at: str

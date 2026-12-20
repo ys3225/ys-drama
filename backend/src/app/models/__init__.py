@@ -16,9 +16,11 @@ from app.models.asset import (
 from app.models.base import Base, SoftDeleteMixin, TimestampMixin, utcnow
 from app.models.config import AIServiceConfig, AIServiceProvider, AppSetting, StylePreset
 from app.models.drama import Drama, Episode, EpisodeSnapshot
+from app.models.import_job import AssetMount, ImportBatch, ImportItem
 from app.models.task import Asset, SysTask, VideoMerge
 
 __all__ = [
+    "AssetMount",
     "AIServiceConfig",
     "AIServiceProvider",
     "AgentBinding",
@@ -33,6 +35,8 @@ __all__ = [
     "EpisodeProp",
     "EpisodeScene",
     "EpisodeSnapshot",
+    "ImportBatch",
+    "ImportItem",
     "Prop",
     "Scene",
     "SoftDeleteMixin",

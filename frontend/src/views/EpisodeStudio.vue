@@ -270,6 +270,9 @@ async function goStage(id: StageId): Promise<void> {
         </el-button>
       </div>
     </section>
+    <div v-if="phase === 'ready' && store.currentEpisode?.video_stale" class="stale-banner" role="status">
+      {{ t('studio.videoStale') }}
+    </div>
     <div v-if="phase === 'failed'" class="failure" role="alert">
       {{ t('ui.failed') }} <el-button @click="load">{{ t('common.retry') }}</el-button>
     </div>
