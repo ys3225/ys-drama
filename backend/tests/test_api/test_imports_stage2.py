@@ -378,6 +378,33 @@ async def test_storyboard_sheet_commit_updates_existing_and_appends(
         assert board.title == "哪吒迎战" and board.location == "南天门"
         assert board.video_prompt == "新的视频提示词"
 
+    # 只改「段落」列也必须识别为变更并写入 script_scene。
+    # 否则合成发布校验会因缺场号只产出 compose_preview。
+    scene_only_csv = _sheet_csv(
+        [[1, "", 3, "", "", "", "", "", "", "新的视频提示词", "", "", "", "", "", "", ""]]
+    )
+    scene_only_preview = (
+        await client.post(
+            "/api/v1/imports/storyboards/preview",
+            data={"episode_id": str(episode_id)},
+            files={"file": ("只改段落.csv", scene_only_csv, "text/csv")},
+        )
+    ).json()["data"]
+    scene_only = await client.post(
+        f"/api/v1/imports/batches/{batch_id}/storyboards",
+        json={"filename": "只改段落.csv", "rows": scene_only_preview["rows"]},
+    )
+    assert scene_only.status_code == 201, scene_only.text
+    assert scene_only.json()["data"]["result"]["updated"] == 1
+    async with session_factory() as session:
+        board = await session.scalar(
+            select(Storyboard).where(
+                Storyboard.episode_id == episode_id, Storyboard.storyboard_number == 1
+            )
+        )
+        assert board.script_scene == 3
+        assert board.video_prompt == "新的视频提示词"  # 其他字段保持原值
+
     # 校验失败：422 且落失败项
     bad = await client.post(
         f"/api/v1/imports/batches/{batch_id}/storyboards",

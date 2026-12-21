@@ -10,6 +10,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.config import settings
 from app.core.ffmpeg import ffmpeg_path
 from app.models.asset import Storyboard
 from app.models.drama import Episode, EpisodeSnapshot
@@ -261,6 +262,104 @@ async def test_append_storyboard_and_source_ref_version(
         assert newest.source_ref == "jimeng-job-1"
         boards = list(await session.scalars(select(Storyboard).order_by(Storyboard.storyboard_number)))
         assert [b.storyboard_number for b in boards] == [1, 2, 3, 4]
+
+
+async def test_video_dedupe_is_scoped_to_drama(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    """同一视频跨剧导入必须各建素材，不能复用另一部剧的 Asset。"""
+    video = _make_mp4(tmp_path, "shared.mp4", "red")
+    drama_ids: list[int] = []
+    batch_ids: list[int] = []
+    for title in ("跨剧去重甲", "跨剧去重乙"):
+        drama_id = (await client.post("/api/v1/dramas", json={"title": title})).json()["data"]["id"]
+        await client.post(
+            "/api/v1/episodes",
+            json={"drama_id": drama_id, "episode_number": 1, "title": "第1集"},
+        )
+        batch = (
+            await client.post(
+                "/api/v1/imports/batches",
+                json={
+                    "target_mode": "existing", "drama_id": drama_id, "episode_number": 1,
+                    "episode_mode": "existing", "mount_mode": "storyboard_append",
+                    "source_platform": "jimeng",
+                },
+            )
+        ).json()["data"]
+        drama_ids.append(drama_id)
+        batch_ids.append(batch["id"])
+
+    results: list[dict[str, object]] = []
+    for batch_id, filename in zip(batch_ids, ("a.mp4", "b.mp4")):
+        res = await client.post(
+            f"/api/v1/imports/batches/{batch_id}/items",
+            data={"kind": "video", "source_ref": "shared-job"},
+            files={"file": (filename, video, "video/mp4")},
+        )
+        assert res.status_code == 201, res.text
+        results.append(res.json()["data"])
+
+    assert results[0]["action"] == "created"
+    assert results[1]["action"] == "created"
+    assert results[0]["asset_id"] != results[1]["asset_id"]
+    assert await _count(session_factory, Asset) == 2
+    async with session_factory() as session:
+        assets = list(await session.scalars(select(Asset).order_by(Asset.id)))
+        assert [a.drama_id for a in assets] == drama_ids
+        assert [a.version for a in assets] == [1, 1]  # 版本按剧隔离
+        assert [a.source_ref for a in assets] == ["shared-job", "shared-job"]
+
+
+async def test_video_reuse_skips_missing_local_file(
+    client: AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """素材文件被移走后不能复用，否则会挂上失效 URL。"""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    monkeypatch.setattr(settings, "STORAGE_PATH", str(storage))
+    video = _make_mp4(tmp_path, "gone.mp4", "red")
+    drama_id = (await client.post("/api/v1/dramas", json={"title": "文件丢失剧"})).json()["data"]["id"]
+    await client.post(
+        "/api/v1/episodes",
+        json={"drama_id": drama_id, "episode_number": 1, "title": "第1集"},
+    )
+    batch = (
+        await client.post(
+            "/api/v1/imports/batches",
+            json={
+                "target_mode": "existing", "drama_id": drama_id, "episode_number": 1,
+                "episode_mode": "existing", "mount_mode": "storyboard_append",
+            },
+        )
+    ).json()["data"]
+    first = await client.post(
+        f"/api/v1/imports/batches/{batch['id']}/items",
+        data={"kind": "video"},
+        files={"file": ("gone.mp4", video, "video/mp4")},
+    )
+    assert first.status_code == 201, first.text
+    first_asset_id = first.json()["data"]["asset_id"]
+    async with session_factory() as session:
+        asset = await session.get(Asset, first_asset_id)
+        local_path = asset.local_path
+    assert local_path and (storage / local_path).is_file()
+    (storage / local_path).unlink()
+
+    second = await client.post(
+        f"/api/v1/imports/batches/{batch['id']}/items",
+        data={"kind": "video"},
+        files={"file": ("gone_again.mp4", video, "video/mp4")},
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["data"]["action"] == "created"
+    assert second.json()["data"]["asset_id"] != first_asset_id
+    assert await _count(session_factory, Asset) == 2
 
 
 async def test_script_import_keeps_old_snapshot_and_marks_stale(

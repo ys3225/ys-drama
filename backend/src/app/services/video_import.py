@@ -180,8 +180,6 @@ async def create_batch(session: AsyncSession, payload: dict[str, object]) -> dic
         drama = await session.get(Drama, int(drama_id))
         if drama is None or drama.deleted_at is not None:
             raise HTTPException(404, "剧集不存在")
-        if episode_mode == "existing" and episode_title == "":
-            pass
     else:
         title = str(payload.get("drama_title") or "").strip()
         if not title:
@@ -606,6 +604,7 @@ async def _resolve_asset(
             select(Asset)
             .where(
                 Asset.deleted_at.is_(None),
+                Asset.drama_id == batch.drama_id,
                 Asset.type == "video",
                 Asset.source_platform == platform,
                 Asset.source_ref == ref,
@@ -620,6 +619,7 @@ async def _resolve_asset(
             select(Asset)
             .where(
                 Asset.deleted_at.is_(None),
+                Asset.drama_id == batch.drama_id,
                 Asset.type == "video",
                 Asset.checksum_sha256 == checksum,
                 Asset.video_type.in_(("imported", "internal")),
@@ -629,7 +629,11 @@ async def _resolve_asset(
         if existing is not None:
             matched_by = "sha256"
     if existing is not None:
-        return existing, True, matched_by
+        # 本地文件已丢失时不能复用，否则会挂上失效 URL；按新素材重新落盘。
+        if not existing.local_path or (storage_root() / existing.local_path).is_file():
+            return existing, True, matched_by
+        existing = None
+        matched_by = None
 
     relative = f"generated/video/import/{checksum[:16]}{extension}"
     destination = storage_root() / relative
@@ -644,7 +648,9 @@ async def _resolve_asset(
     if ref:
         max_version = await session.scalar(
             select(func.max(Asset.version)).where(
-                Asset.source_platform == platform, Asset.source_ref == ref
+                Asset.drama_id == batch.drama_id,
+                Asset.source_platform == platform,
+                Asset.source_ref == ref,
             )
         )
         version = int(max_version or 0) + 1

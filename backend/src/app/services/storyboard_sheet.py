@@ -906,6 +906,10 @@ async def commit_sheet(
                     new_values[field] = current
             new_duration = row["duration"] if row["duration"] is not None else (board.duration or 5)
             new_scene_id = scene_id
+            # 段落列留空时保留原场号；非空才覆盖，与写入逻辑保持一致。
+            new_script_scene = (
+                row["script_scene"] if row["script_scene"] is not None else board.script_scene
+            )
             new_chars = matched_char_ids if matched_char_ids else current_char_ids
             new_props = matched_prop_ids if matched_prop_ids else current_prop_ids
 
@@ -917,6 +921,8 @@ async def commit_sheet(
                 changes.append("duration")
             if board.scene_id != new_scene_id:
                 changes.append("scene_id")
+            if board.script_scene != new_script_scene:
+                changes.append("script_scene")
             if current_char_ids != new_chars:
                 changes.append("character_ids")
             if current_prop_ids != new_props:
@@ -965,7 +971,7 @@ async def commit_sheet(
                     "prop_names": old_prop_names,
                 }
             )
-            board.script_scene = row["script_scene"] if row["script_scene"] is not None else board.script_scene
+            board.script_scene = new_script_scene
             for field in TEXT_FIELDS:
                 setattr(board, field, new_values[field])
             board.duration = new_duration
